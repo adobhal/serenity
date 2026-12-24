@@ -51,7 +51,7 @@ This platform processes **operational and customer business data**. Contributors
 
 Before exposing a new environment to the internet:
 
-- Strong unique `SESSION_SECRET` and `CSRF_SECRET` (≥ 32 characters).
+- Strong unique `SESSION_SECRET` (≥ 32 characters). Per-session CSRF tokens are stored in Redis with the session (no separate `CSRF_SECRET`).
 - `COOKIE_SECURE=true` behind HTTPS.
 - Separate staging vs production databases, Redis, and object-storage buckets.
 - Bill.com and Extensiv **production** credentials only on production; staging uses sandboxes.

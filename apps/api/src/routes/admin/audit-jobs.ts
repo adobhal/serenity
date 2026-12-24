@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, count, desc, eq, ilike, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { paginationQuerySchema } from '@whrep/contracts';
 import { auditLogs, jobRuns } from '@whrep/db';
 import type { AppContext } from '../../context.js';
@@ -13,9 +13,21 @@ import {
   safeExportFilename,
   sanitizeJobRunForAuth,
   scopeExportFiltersForAuth,
+  scopeExtensivExportFiltersForAuth,
 } from '../../lib/export-scope.js';
+import { parseOptionalDateQuery, parsePositiveIntId } from '../../lib/params.js';
 import { getScheduledQueue } from '../../lib/scheduled-queue.js';
-import { requireStaffPermissions, verifyCsrfIfSession } from '../../middleware/auth.js';
+import {
+  requireAnyStaffPermission,
+  requireStaffPermissions,
+  verifyCsrfIfSession,
+} from '../../middleware/auth.js';
+
+const EXPORT_JOB_PERMISSION_ENTRIES: Array<{ jobName: AsyncExportJobName; permission: string }> = [
+  { jobName: 'async_export_inbounds', permission: 'inbounds.export' },
+  { jobName: 'async_export_outbounds', permission: 'outbounds.export' },
+  { jobName: 'async_export_extensiv', permission: 'extensiv.export' },
+];
 
 export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   // --- Audit Logs & Backup Job Status ---
@@ -24,13 +36,20 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
     const query = paginationQuerySchema.parse(raw);
     const offset = (query.page - 1) * query.page_size;
 
+    const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
+    const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
+    const tz = ctx.config.APP_TIMEZONE;
     const conditions = [];
     if (raw.action) conditions.push(ilike(auditLogs.action, `%${raw.action}%`));
     if (raw.actor) conditions.push(ilike(auditLogs.actorEmail, `%${raw.actor}%`));
     if (raw.target_type) conditions.push(eq(auditLogs.targetType, raw.target_type));
     if (raw.target_id) conditions.push(eq(auditLogs.targetId, raw.target_id));
-    if (raw.date_from) conditions.push(sql`${auditLogs.createdAt} >= ${raw.date_from}::timestamptz`);
-    if (raw.date_to) conditions.push(sql`${auditLogs.createdAt} <= ${raw.date_to}::timestamptz`);
+    if (dateFrom) {
+      conditions.push(sql`(${auditLogs.createdAt} AT TIME ZONE ${tz})::date >= ${dateFrom}::date`);
+    }
+    if (dateTo) {
+      conditions.push(sql`(${auditLogs.createdAt} AT TIME ZONE ${tz})::date <= ${dateTo}::date`);
+    }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
     const [{ total } = { total: 0 }] = await ctx.db
@@ -68,51 +87,101 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
     return { latest: latest ?? null };
   });
 
-  app.get('/jobs/runs', { preHandler: requireStaffPermissions('audit.view') }, async (request) => {
-    if (!request.auth) throw Errors.unauthorized();
-    const raw = request.query as Record<string, string | undefined>;
-    const query = paginationQuerySchema.parse(raw);
-    const offset = (query.page - 1) * query.page_size;
-    const conditions = [];
-    if (raw.job_name?.trim()) conditions.push(eq(jobRuns.jobName, raw.job_name.trim()));
+  app.get(
+    '/jobs/runs',
+    {
+      preHandler: requireAnyStaffPermission(
+        'audit.view',
+        'inbounds.export',
+        'outbounds.export',
+        'extensiv.export',
+      ),
+    },
+    async (request) => {
+      if (!request.auth) throw Errors.unauthorized();
+      const raw = request.query as Record<string, string | undefined>;
+      const query = paginationQuerySchema.parse(raw);
+      const offset = (query.page - 1) * query.page_size;
+      const conditions = [];
+      if (raw.job_name?.trim()) conditions.push(eq(jobRuns.jobName, raw.job_name.trim()));
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-    const [{ total } = { total: 0 }] = await ctx.db
-      .select({ total: count() })
-      .from(jobRuns)
-      .where(whereClause);
+      if (!request.auth.permissions.has('audit.view')) {
+        const permittedExportJobs = EXPORT_JOB_PERMISSION_ENTRIES
+          .filter((entry) => request.auth!.permissions.has(entry.permission))
+          .map((entry) => entry.jobName);
+        if (permittedExportJobs.length === 0) {
+          return {
+            items: [],
+            pagination: { page: query.page, page_size: query.page_size, total_items: 0, total_pages: 0 },
+          };
+        }
+        conditions.push(inArray(jobRuns.jobName, permittedExportJobs));
+        if (request.auth.authType === 'session') {
+          conditions.push(
+            sql`(${jobRuns.details}->>'requested_by')::int = ${request.auth.userId} AND (${jobRuns.details}->>'requested_by_api_key') IS NULL`,
+          );
+        } else {
+          conditions.push(
+            sql`(${jobRuns.details}->>'requested_by_api_key')::int = ${request.auth.apiKeyId}`,
+          );
+        }
+      }
 
-    const items = await ctx.db
-      .select()
-      .from(jobRuns)
-      .where(whereClause)
-      .orderBy(desc(jobRuns.startedAt))
-      .limit(query.page_size)
-      .offset(offset);
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const [{ total } = { total: 0 }] = await ctx.db
+        .select({ total: count() })
+        .from(jobRuns)
+        .where(whereClause);
 
-    return {
-      items: items.map((run) => sanitizeJobRunForAuth(request.auth!, run)),
-      pagination: {
-        page: query.page,
-        page_size: query.page_size,
-        total_items: total,
-        total_pages: Math.ceil(total / query.page_size),
-      },
-    };
-  });
+      const items = await ctx.db
+        .select()
+        .from(jobRuns)
+        .where(whereClause)
+        .orderBy(desc(jobRuns.startedAt))
+        .limit(query.page_size)
+        .offset(offset);
 
-  app.get('/jobs/runs/:id', { preHandler: requireStaffPermissions('audit.view') }, async (request) => {
-    if (!request.auth) throw Errors.unauthorized();
-    const id = Number((request.params as { id: string }).id);
-    const [run] = await ctx.db.select().from(jobRuns).where(eq(jobRuns.id, id)).limit(1);
-    if (!run) throw Errors.notFound('Job run not found.');
-    return { run: sanitizeJobRunForAuth(request.auth, run) };
-  });
+      return {
+        items: items.map((run) => sanitizeJobRunForAuth(request.auth!, run)),
+        pagination: {
+          page: query.page,
+          page_size: query.page_size,
+          total_items: total,
+          total_pages: Math.ceil(total / query.page_size),
+        },
+      };
+    },
+  );
+
+  app.get(
+    '/jobs/runs/:id',
+    {
+      preHandler: requireAnyStaffPermission(
+        'audit.view',
+        'inbounds.export',
+        'outbounds.export',
+        'extensiv.export',
+      ),
+    },
+    async (request) => {
+      if (!request.auth) throw Errors.unauthorized();
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'job run ID');
+      const [run] = await ctx.db.select().from(jobRuns).where(eq(jobRuns.id, id)).limit(1);
+      if (!run) throw Errors.notFound('Job run not found.');
+      if (!request.auth.permissions.has('audit.view')) {
+        if (!exportPermissionForJobName(run.jobName)) {
+          throw Errors.forbidden();
+        }
+        assertExportJobAccess(request.auth, run.jobName, run.details);
+      }
+      return { run: sanitizeJobRunForAuth(request.auth, run) };
+    },
+  );
 
   app.get('/jobs/runs/:id/download', async (request, reply) => {
     if (!request.auth) throw Errors.unauthorized();
     if (request.auth.userType !== 'staff') throw Errors.forbidden('Staff access required.');
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'job run ID');
     const [run] = await ctx.db.select().from(jobRuns).where(eq(jobRuns.id, id)).limit(1);
     if (!run) throw Errors.notFound('Job run not found.');
     if (run.status !== 'succeeded') throw Errors.badRequest('Export is not ready for download.');
@@ -137,7 +206,10 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
       .send(obj.body);
   });
 
-  app.post('/jobs/backup/trigger', { preHandler: requireStaffPermissions('audit.view') }, async (request, reply) => {
+  app.post(
+    '/jobs/backup/trigger',
+    { preHandler: requireStaffPermissions('jobs.backup.trigger') },
+    async (request, reply) => {
     if (!ctx.redis) throw Errors.badGateway('Job queue is unavailable.');
     const queue = getScheduledQueue(ctx.redis);
     await queue.add('nightly_dropbox_backup', { manual: true, requestedBy: request.auth!.userId });
@@ -151,7 +223,8 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
       ipAddress: request.ip,
     });
     return reply.status(202).send({ ok: true, message: 'Nightly backup job queued.' });
-  });
+    },
+  );
 
   app.get('/integrations/health', { preHandler: requireStaffPermissions('audit.view') }, async () => {
     let bill: { ok: boolean; message: string; customer_count?: number } = {
@@ -222,7 +295,7 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
 
     const filters =
       kind === 'extensiv'
-        ? rawFilters
+        ? await scopeExtensivExportFiltersForAuth(ctx.db, request.auth, rawFilters)
         : scopeExportFiltersForAuth(request.auth, rawFilters);
 
     const result = await enqueueAsyncExportJob(ctx.db, ctx.redis, {

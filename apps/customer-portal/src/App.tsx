@@ -43,9 +43,8 @@ function PortalLoginPage() {
   const onFinish = async (values: { email: string; password: string }) => {
     try {
       await api.post('/auth/login', { ...values, app_surface: 'portal' });
-      await refresh();
-      const session = await api.get<{ landing_path: string }>('/auth/me');
-      navigate(session.landing_path || '/inbounds');
+      const session = await refresh();
+      navigate(session?.landing_path || '/');
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Sign-in failed.');
     }
@@ -130,8 +129,8 @@ export function App() {
     <Routes>
       <Route path="/login" element={<PortalLoginPage />} />
       <Route path="/reset-password" element={<ForgotPasswordPage />} />
-      <Route path="/reset-password/:uid/:token" element={<TokenPasswordSetupPage mode="reset" />} />
-      <Route path="/accept-invite/:uid/:token" element={<TokenPasswordSetupPage mode="invite" />} />
+      <Route path="/reset-password/complete" element={<TokenPasswordSetupPage mode="reset" />} />
+      <Route path="/accept-invite" element={<TokenPasswordSetupPage mode="invite" />} />
 
       <Route element={<PortalShell />}>
         <Route path="/" element={<Navigate to={me ? me.landing_path : '/login'} replace />} />

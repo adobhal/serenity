@@ -5,7 +5,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type ListResponse } from '@whrep/api-client';
 import { FBA_STANDARD_BOX_SIZES } from '@whrep/contracts';
 import { StatusTag, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
-import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { CustomerLookupSelect } from '../../components/LookupSelect.js';
+import { useWarehousesLookup } from '../../hooks/useLookups.js';
 
 // ======================== FBA REMOVALS ========================
 interface FbaRemovalRow {
@@ -48,14 +49,17 @@ export function FbaListPage() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? 'Open';
+  const warehouseId = params.get('warehouse_id') ?? '';
   const q = params.get('q') ?? '';
   const page = Number(params.get('page') ?? 1);
 
+  const { data: whData } = useWarehousesLookup(true);
   const { data, isLoading } = useQuery({
-    queryKey: ['fba-removals', status, q, page],
+    queryKey: ['fba-removals', status, warehouseId, q, page],
     queryFn: () =>
       api.get<ListResponse<FbaRemovalRow>>('/fba-removals', {
-        status: status === 'All' ? undefined : status,
+        status: status || 'All',
+        warehouse_id: warehouseId || undefined,
         q: q || undefined,
         page,
       }),
@@ -94,6 +98,14 @@ export function FbaListPage() {
           style={{ width: 130 }}
           options={['Open', 'Complete', 'Canceled', 'All'].map((s) => ({ label: s, value: s }))}
         />
+        <Select
+          placeholder="All Warehouses"
+          allowClear
+          value={warehouseId || undefined}
+          onChange={(v) => setParam('warehouse_id', v ? String(v) : '')}
+          style={{ width: 180 }}
+          options={(whData?.items ?? []).map((w) => ({ label: w.name, value: String(w.id) }))}
+        />
         <Input.Search
           placeholder="Reference, customer, warehouse"
           defaultValue={q}
@@ -130,9 +142,13 @@ export function FbaListPage() {
                   <Popconfirm
                     title="Mark this FBA removal Complete?"
                     onConfirm={async () => {
-                      await api.post(`/fba-removals/${r.id}/complete`);
-                      message.success('Marked Complete.');
-                      qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                      try {
+                        await api.post(`/fba-removals/${r.id}/complete`);
+                        message.success('Marked Complete.');
+                        qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to complete removal.');
+                      }
                     }}
                   >
                     <Button size="small" type="link">
@@ -140,13 +156,35 @@ export function FbaListPage() {
                     </Button>
                   </Popconfirm>
                 )}
+                {r.status === 'Open' && hasPermission('fba.cancel') && (
+                  <Popconfirm
+                    title="Cancel this FBA removal?"
+                    onConfirm={async () => {
+                      try {
+                        await api.post(`/fba-removals/${r.id}/cancel`);
+                        message.success('FBA removal canceled.');
+                        qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to cancel removal.');
+                      }
+                    }}
+                  >
+                    <Button size="small" type="link" danger>
+                      Cancel
+                    </Button>
+                  </Popconfirm>
+                )}
                 {r.status === 'Open' && hasPermission('fba.delete') && (
                   <Popconfirm
                     title="Delete this FBA removal?"
                     onConfirm={async () => {
-                      await api.delete(`/fba-removals/${r.id}`);
-                      message.success('FBA removal deleted.');
-                      qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                      try {
+                        await api.delete(`/fba-removals/${r.id}`);
+                        message.success('FBA removal deleted.');
+                        qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to delete removal.');
+                      }
                     }}
                   >
                     <Button size="small" type="link" danger>
@@ -166,8 +204,8 @@ export function FbaListPage() {
 export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { me } = useAuth();
   const [form] = Form.useForm();
-  const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
   const { data: existing, isLoading } = useQuery({
     queryKey: ['fba-removal', id],
@@ -177,7 +215,10 @@ export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
   React.useEffect(() => {
     if (existing) form.setFieldsValue(existing);
-  }, [existing, form]);
+    else if (mode === 'create' && me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1) {
+      form.setFieldValue('warehouse_id', me.assigned_warehouses[0]!.id);
+    }
+  }, [existing, form, me, mode]);
 
   const onFinish = async (vals: Record<string, unknown>) => {
     try {
@@ -206,10 +247,14 @@ export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
       >
         <Space wrap>
           <Form.Item name="customer_id" label="Customer" rules={[{ required: true }]}>
-            <Select style={{ width: 240 }} options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))} />
+            <CustomerLookupSelect style={{ width: 240 }} />
           </Form.Item>
           <Form.Item name="warehouse_id" label="Warehouse" rules={[{ required: true }]}>
-            <Select style={{ width: 200 }} options={(whData?.items ?? []).map((w) => ({ label: w.name, value: w.id }))} />
+            <Select
+              style={{ width: 200 }}
+              disabled={me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1}
+              options={(whData?.items ?? []).map((w) => ({ label: w.name, value: w.id }))}
+            />
           </Form.Item>
           <Form.Item name="reference" label="Reference" rules={[{ required: true }]}>
             <Input style={{ width: 220 }} />
@@ -221,6 +266,9 @@ export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
             <Card size="small" title="SKUs" className="whrep-mb-16">
               {fields.map(({ key, name }) => (
                 <Space key={key} wrap align="baseline" style={{ display: 'flex', marginBottom: 8 }}>
+                  <Form.Item name={[name, 'id']} hidden>
+                    <InputNumber />
+                  </Form.Item>
                   <Form.Item name={[name, 'sku']} label="SKU" rules={[{ required: true }]}>
                     <Input placeholder="SKU" />
                   </Form.Item>
@@ -295,6 +343,23 @@ export function FbaViewPage() {
                 <Button type="primary">Add Receipt</Button>
               </Link>
             )}
+            {data?.status === 'Open' && hasPermission('fba.cancel') && (
+              <Popconfirm
+                title="Cancel this FBA removal?"
+                onConfirm={async () => {
+                  try {
+                    await api.post(`/fba-removals/${id}/cancel`);
+                    message.success('FBA removal canceled.');
+                    qc.invalidateQueries({ queryKey: ['fba-removal', id] });
+                    qc.invalidateQueries({ queryKey: ['fba-removals'] });
+                  } catch (err) {
+                    message.error(err instanceof Error ? err.message : 'Failed to cancel removal.');
+                  }
+                }}
+              >
+                <Button danger>Cancel Removal</Button>
+              </Popconfirm>
+            )}
             <Link to="/fba-removals">Back</Link>
           </Space>
         }
@@ -352,9 +417,13 @@ export function FbaViewPage() {
                     <Popconfirm
                       title="Delete receipt?"
                       onConfirm={async () => {
-                        await api.delete(`/fba-removals/${id}/receipts/${r.id}`);
-                        message.success('Receipt deleted.');
-                        qc.invalidateQueries({ queryKey: ['fba-removal', id] });
+                        try {
+                          await api.delete(`/fba-removals/${id}/receipts/${r.id}`);
+                          message.success('Receipt deleted.');
+                          qc.invalidateQueries({ queryKey: ['fba-removal', id] });
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : 'Failed to delete receipt.');
+                        }
                       }}
                     >
                       <Button size="small" type="link" danger>

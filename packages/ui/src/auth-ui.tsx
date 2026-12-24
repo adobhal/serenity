@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Descriptions, Form, Input, Result, Space, Spin, Tag, Typography, message } from 'antd';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, setCsrfToken, type AuthMeResponse } from '@whrep/api-client';
 import { checkPasswordPolicy, type PermissionCode } from '@whrep/contracts';
 import { AuthScreen } from './auth-layout.js';
@@ -11,7 +11,7 @@ export interface AuthContextValue {
   isLoading: boolean;
   hasPermission: (code: PermissionCode | string) => boolean;
   hasAnyPermission: (...codes: (PermissionCode | string)[]) => boolean;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<AuthMeResponse | null>;
   logout: () => Promise<void>;
 }
 
@@ -43,7 +43,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hasPermission: (code) => perms.has(code),
       hasAnyPermission: (...codes) => codes.some((c) => perms.has(c)),
       refresh: async () => {
-        await refetch();
+        const result = await refetch();
+        return result.data ?? null;
       },
       logout: async () => {
         try {
@@ -86,7 +87,7 @@ export function TestAuthProvider({
       isLoading,
       hasPermission: (code) => permSet.has(code),
       hasAnyPermission: (...codes) => codes.some((c) => permSet.has(c)),
-      refresh: async () => {},
+      refresh: async () => me ?? null,
       logout: async () => {},
     }),
     [isLoading, me, permSet],
@@ -149,10 +150,12 @@ export function NotFoundPage() {
 
 export function ProtectedRoute({
   permission,
+  anyPermissions,
   userType,
   children,
 }: {
   permission: PermissionCode;
+  anyPermissions?: readonly PermissionCode[];
   userType: 'staff' | 'customer';
   children: React.ReactNode;
 }) {
@@ -167,7 +170,11 @@ export function ProtectedRoute({
   if (!me) {
     return <Navigate to="/login" replace />;
   }
-  if (me.user.user_type !== userType || !hasPermission(permission)) {
+  const allowed =
+    anyPermissions && anyPermissions.length > 0
+      ? anyPermissions.some((p) => hasPermission(p))
+      : hasPermission(permission);
+  if (me.user.user_type !== userType || !allowed) {
     return <ForbiddenPage />;
   }
   return <>{children}</>;
@@ -275,7 +282,8 @@ export function ForgotPasswordPage() {
 }
 
 export function TokenPasswordSetupPage({ mode }: { mode: 'invite' | 'reset' }) {
-  const { uid, token } = useParams<{ uid: string; token: string }>();
+  const [searchParams] = useSearchParams();
+  const opaqueToken = searchParams.get('t') ?? '';
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const password = Form.useWatch('password', form) ?? '';
@@ -284,7 +292,11 @@ export function TokenPasswordSetupPage({ mode }: { mode: 'invite' | 'reset' }) {
   const onFinish = async (values: { password: string }) => {
     try {
       const endpoint = mode === 'invite' ? '/auth/invite/accept' : '/auth/password/reset';
-      await api.post(endpoint, { uid: Number(uid), token, password: values.password });
+      if (!opaqueToken) {
+        message.error('This link is invalid or has expired.');
+        return;
+      }
+      await api.post(endpoint, { token: opaqueToken, password: values.password });
       message.success('Password set successfully. Please sign in.');
       navigate('/login');
     } catch (err) {

@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
@@ -6,7 +7,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { MAX_POD_SIZE_BYTES } from '@whrep/contracts';
 import type { AppContext } from './context.js';
-import { AppError } from './lib/errors.js';
+import { AppError, Errors } from './lib/errors.js';
 import { resolveAuthContext } from './middleware/auth.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -21,6 +22,13 @@ import { registerProspectRoutes } from './routes/prospects.js';
 import { registerWarehouseRoutes } from './routes/warehouses.js';
 import { registerWmsEventRoutes } from './routes/wms-events.js';
 import { registerOperationsRoutes } from './routes/operations.js';
+import { registerOpenApiSchemas } from './lib/openapi-schemas.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    rawBody?: Buffer;
+  }
+}
 
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const app = Fastify({
@@ -31,12 +39,19 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
             level: ctx.config.NODE_ENV === 'production' ? 'info' : 'debug',
             redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password'],
           },
-    trustProxy: true,
+    // Single-hop default (see TRUST_PROXY); boolean satisfies Fastify types while matching nginx/LB setups.
+    trustProxy: ctx.config.TRUST_PROXY !== 0,
     bodyLimit: 10 * 1024 * 1024, // Supports 500-event WMS ingestion batches
   });
 
   await app.register(helmet, {
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+      },
+    },
   });
   await app.register(cookie, {
     secret: ctx.config.SESSION_SECRET,
@@ -57,6 +72,35 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       servers: [{ url: '/api/v1' }],
     },
   });
+  registerOpenApiSchemas(app);
+
+  app.addHook('onResponse', async (request, reply) => {
+    if (ctx.config.NODE_ENV === 'test') return;
+    const ms = reply.elapsedTime;
+    if (ms >= 2000) {
+      request.log.warn(
+        { method: request.method, url: request.url, statusCode: reply.statusCode, responseTimeMs: ms },
+        'slow request',
+      );
+    }
+  });
+
+  app.addHook('preParsing', async (request, _reply, payload) => {
+    const pathOnly = request.url.split('?')[0] ?? '';
+    if (
+      request.method === 'POST' &&
+      /\/api\/v1\/integrations\/wms\/\d+\/events$/.test(pathOnly)
+    ) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of payload as AsyncIterable<Buffer | string>) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const raw = Buffer.concat(chunks);
+      request.rawBody = raw;
+      return Readable.from(raw);
+    }
+    return payload;
+  });
 
   // Resolve Redis session or scoped Bearer API key on every request
   app.addHook('onRequest', async (request) => {
@@ -65,6 +109,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       ctx.db,
       ctx.sessionStore,
       ctx.config.COOKIE_SECURE,
+      ctx.redis,
     )) ?? undefined;
   });
 
@@ -119,7 +164,21 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       await registerPortalRoutes(v1, ctx);
       await registerProspectRoutes(v1, ctx);
       await registerWmsEventRoutes(v1, ctx);
-      v1.get('/openapi.json', async () => app.swagger());
+      v1.get(
+        '/openapi.json',
+        {
+          preHandler:
+            ctx.config.NODE_ENV === 'production'
+              ? async (request) => {
+                  if (!request.auth) throw Errors.unauthorized();
+                  if (request.auth.userType !== 'staff') {
+                    throw Errors.forbidden('Staff access required.');
+                  }
+                }
+              : undefined,
+        },
+        async () => app.swagger(),
+      );
     },
     { prefix: '/api/v1' },
   );

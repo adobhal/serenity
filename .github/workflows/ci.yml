@@ -53,7 +53,6 @@ jobs:
           DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
           REDIS_URL: redis://localhost:6379
           SESSION_SECRET: ci-test-session-secret-min-32-characters
-          CSRF_SECRET: ci-test-csrf-secret-min-32-characters
       - name: Prepare database for Playwright (migrate + seed)
         run: |
           pnpm db:migrate
@@ -69,6 +68,5 @@ jobs:
           DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
           REDIS_URL: redis://localhost:6379
           SESSION_SECRET: ci-test-session-secret-min-32-characters
-          CSRF_SECRET: ci-test-csrf-secret-min-32-characters
           SEED_ADMIN_EMAIL: admin@warehouserepublic.com
           SEED_ADMIN_PASSWORD: ChangeMeAdmin#2026

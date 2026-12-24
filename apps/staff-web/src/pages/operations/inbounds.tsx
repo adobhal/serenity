@@ -5,7 +5,10 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type ListResponse } from '@whrep/api-client';
 import { CONTAINER_SIZES, LOAD_TYPE_LABELS, LOADING_LABELS, type LoadType, type LoadingType } from '@whrep/contracts';
 import { StatusTag, formatCurrency, formatDateMMDDYYYY, formatDayOfWeek, formatTime12h, useAuth } from '@whrep/ui';
-import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
+import { useWarehousesLookup } from '../../hooks/useLookups.js';
+import { CustomerLookupSelect } from '../../components/LookupSelect.js';
+import { runSyncOrQueueExport } from '../../lib/async-export.js';
 
 // ======================== INBOUNDS ========================
 interface InboundRow {
@@ -78,10 +81,18 @@ export function InboundsListPage() {
           {hasPermission('inbounds.export') && (
             <Button
               onClick={() =>
-                api.download('/inbounds/export', {
-                  query: { view, warehouse_id: warehouseId, date_from: dateFrom, date_to: dateTo, q },
-                  fallbackFilename: 'inbounds.csv',
-                })
+                runSyncOrQueueExport(
+                  'inbounds',
+                  {
+                    view,
+                    warehouse_id: warehouseId || undefined,
+                    date_from: view !== 'today' ? dateFrom || undefined : undefined,
+                    date_to: view !== 'today' ? dateTo || undefined : undefined,
+                    q: q || undefined,
+                  },
+                  '/inbounds/export',
+                  'inbounds.csv',
+                )
               }
             >
               Export CSV
@@ -201,9 +212,13 @@ export function InboundsListPage() {
                   <Popconfirm
                     title="Delete this inbound?"
                     onConfirm={async () => {
-                      await api.delete(`/inbounds/${r.id}`);
-                      message.success('Inbound deleted.');
-                      qc.invalidateQueries({ queryKey: ['inbounds'] });
+                      try {
+                        await api.delete(`/inbounds/${r.id}`);
+                        message.success('Inbound deleted.');
+                        qc.invalidateQueries({ queryKey: ['inbounds'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to delete inbound.');
+                      }
                     }}
                   >
                     <Button size="small" type="link" danger>
@@ -228,13 +243,17 @@ export function InboundsListPage() {
           layout="vertical"
           onFinish={async (vals) => {
             if (!closeTarget) return;
-            await api.post(`/inbounds/${closeTarget.id}/close`, {
-              ...vals,
-              version: closeTarget.version,
-            });
-            message.success('Inbound closed.');
-            setCloseTarget(null);
-            qc.invalidateQueries({ queryKey: ['inbounds'] });
+            try {
+              await api.post(`/inbounds/${closeTarget.id}/close`, {
+                ...vals,
+                version: closeTarget.version,
+              });
+              message.success('Inbound closed.');
+              setCloseTarget(null);
+              qc.invalidateQueries({ queryKey: ['inbounds'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to close inbound.');
+            }
           }}
         >
           <Form.Item name="pallets" label="Number of Pallets" rules={[{ required: true }]}>
@@ -257,13 +276,17 @@ export function InboundsListPage() {
           layout="vertical"
           onFinish={async (vals) => {
             if (!cancelTarget) return;
-            await api.post(`/inbounds/${cancelTarget.id}/cancel`, {
-              ...vals,
-              version: cancelTarget.version,
-            });
-            message.success('Inbound canceled.');
-            setCancelTarget(null);
-            qc.invalidateQueries({ queryKey: ['inbounds'] });
+            try {
+              await api.post(`/inbounds/${cancelTarget.id}/cancel`, {
+                ...vals,
+                version: cancelTarget.version,
+              });
+              message.success('Inbound canceled.');
+              setCancelTarget(null);
+              qc.invalidateQueries({ queryKey: ['inbounds'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to cancel inbound.');
+            }
           }}
         >
           <Form.Item name="charges" label="Cancellation Charges ($)" rules={[{ required: true }]}>
@@ -283,7 +306,6 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const navigate = useNavigate();
   const { me, hasPermission } = useAuth();
   const [form] = Form.useForm();
-  const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
 
   const { data: existing, isLoading } = useQuery({
@@ -310,29 +332,51 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const apptDate = Form.useWatch('date', form);
   const startTime = Form.useWatch('start_time', form);
   const endTime = Form.useWatch('end_time', form);
+  const debouncedWhId = useDebouncedValue(whId);
+  const debouncedDoor = useDebouncedValue(door);
+  const debouncedDate = useDebouncedValue(apptDate);
+  const debouncedStart = useDebouncedValue(startTime);
+  const debouncedEnd = useDebouncedValue(endTime);
   const { data: dockConflicts } = useQuery({
-    queryKey: ['inbound-dock-conflicts', whId, door, apptDate, startTime, endTime, mode, id],
-    enabled: Boolean(whId && door?.trim() && apptDate && startTime && endTime),
+    queryKey: [
+      'inbound-dock-conflicts',
+      debouncedWhId,
+      debouncedDoor,
+      debouncedDate,
+      debouncedStart,
+      debouncedEnd,
+      mode,
+      id,
+    ],
+    enabled: Boolean(
+      debouncedWhId && debouncedDoor?.trim() && debouncedDate && debouncedStart && debouncedEnd,
+    ),
+    staleTime: 30_000,
     queryFn: () =>
       api.get<{
         conflicts: Array<{ id: number; container: string; start_time: string; end_time: string }>;
       }>('/inbounds/dock-conflicts', {
-        warehouse_id: whId,
-        door,
-        date: apptDate,
-        start_time: startTime,
-        end_time: endTime,
+        warehouse_id: debouncedWhId,
+        door: debouncedDoor,
+        date: debouncedDate,
+        start_time: debouncedStart,
+        end_time: debouncedEnd,
         exclude_id: mode === 'edit' && id ? id : undefined,
       }),
   });
 
   const onFinish = async (vals: Record<string, unknown>) => {
     try {
+      const payload = {
+        ...vals,
+        warehouse_id: vals.warehouse_id ?? null,
+        container_size: vals.container_size ?? null,
+      };
       if (mode === 'create') {
-        await api.post('/inbounds', vals);
+        await api.post('/inbounds', payload);
         message.success('Inbound appointment created.');
       } else {
-        await api.patch(`/inbounds/${id}`, { ...vals, version: existing?.version ?? 1 });
+        await api.patch(`/inbounds/${id}`, { ...payload, version: existing?.version ?? 1 });
         message.success('Inbound appointment updated.');
       }
       navigate('/inbounds');
@@ -368,11 +412,7 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
           />
         ) : null}
         <Form.Item name="customer_id" label="Customer" rules={[{ required: true }]}>
-          <Select
-            showSearch
-            optionFilterProp="label"
-            options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))}
-          />
+          <CustomerLookupSelect />
         </Form.Item>
         <Form.Item name="warehouse_id" label="Warehouse / Location">
           <Select

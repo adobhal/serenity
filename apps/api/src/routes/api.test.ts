@@ -16,6 +16,7 @@ import type { AppContext } from '../context.js';
 import { InMemoryBillClient } from '../lib/bill-client.js';
 import { InMemoryEmailSender } from '../lib/email.js';
 import { DefaultGoogleTokenVerifier } from '../lib/google-auth.js';
+import { hashPassword } from '../lib/password.js';
 import { InMemoryRateLimiter } from '../lib/rate-limit.js';
 import { InMemorySessionStore } from '../lib/sessions.js';
 import { InMemoryPodStorage } from '../lib/storage.js';
@@ -23,6 +24,7 @@ import { InMemoryPodStorage } from '../lib/storage.js';
 interface MockUserRecord {
   id: number;
   email: string;
+  passwordHash?: string;
   firstName: string;
   lastName: string;
   userType: 'staff' | 'customer';
@@ -30,6 +32,7 @@ interface MockUserRecord {
   warehouseScope: 'all' | 'restricted';
   customerId: number | null;
   isActive: boolean;
+  updatedAt: Date;
 }
 
 const mockUsers: MockUserRecord[] = [
@@ -43,6 +46,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 2,
@@ -54,6 +58,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'restricted',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 3,
@@ -65,6 +70,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 4,
@@ -76,6 +82,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 5,
@@ -87,6 +94,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: 100,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
 ];
 
@@ -149,6 +157,24 @@ function createMockDb() {
           },
         };
       },
+      insert() {
+        return {
+          values() {
+            return Promise.resolve([]);
+          },
+        };
+      },
+      update() {
+        return {
+          set() {
+            return {
+              where() {
+                return Promise.resolve([]);
+              },
+            };
+          },
+        };
+      },
     },
   };
 }
@@ -159,10 +185,15 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
   const mockDb = createMockDb();
 
   beforeAll(async () => {
+    const testHash = await hashPassword('ValidPass#2026');
+    for (const u of mockUsers) {
+      u.passwordHash = testHash;
+    }
     const config = loadConfig({ NODE_ENV: 'test', COOKIE_SECURE: 'false' });
     const ctx: AppContext = {
       config,
       db: mockDb.db as unknown as AppContext['db'],
+      readDb: mockDb.db as unknown as AppContext['readDb'],
       pool: { query: async () => ({ rows: [{ ok: 1 }] }) } as unknown as AppContext['pool'],
       redis: null,
       sessionStore,
@@ -207,6 +238,7 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('Warehouse Republic Operations Platform API');
     expect(Object.keys(doc.paths).length).toBeGreaterThan(20);
+    expect(Object.keys(doc.components?.schemas ?? {}).length).toBeGreaterThan(5);
   });
 
   it('returns 401 when unauthenticated on protected routes', async () => {
@@ -363,5 +395,46 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
         href: expect.stringMatching(/^\//),
       });
     }
+  });
+
+  it('verifies password before surface check and prevents body.app_surface from overriding X-App-Surface', async () => {
+    mockDb.setActiveUserId(1); // staff admin
+
+    // Wrong password on portal surface must return 401 (no staff vs customer enumeration)
+    const wrongPass = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'WrongPassword#99' },
+    });
+    expect(wrongPass.statusCode).toBe(401);
+
+    // Valid password on portal host cannot spoof body.app_surface='staff'
+    const spoofed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026', app_surface: 'staff' },
+    });
+    expect(spoofed.statusCode).toBe(403);
+
+    // Valid password for staff on portal host is rejected
+    const wrongSurface = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026' },
+    });
+    expect(wrongSurface.statusCode).toBe(403);
+
+    // Valid password for staff on staff host succeeds
+    const validStaff = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'staff' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026' },
+    });
+    expect(validStaff.statusCode).toBe(200);
+    expect(validStaff.json().user_type).toBe('staff');
   });
 });

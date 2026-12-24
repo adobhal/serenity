@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { and, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import {
   createOutboundSchema,
   formatCsvRow,
@@ -11,7 +11,16 @@ import { customers, outbounds, warehouses } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
+import {
+  parseOptionalDateQuery,
+  parseOptionalPositiveIntQuery,
+  parsePositiveIntId,
+} from '../lib/params.js';
 import { verifyPodFileBuffer } from '../lib/storage.js';
+import {
+  shouldForceAsyncExport,
+  SYNC_EXPORT_MAX_ROWS,
+} from '../lib/export-async-policy.js';
 import {
   assertWarehouseReadable,
   getAllowedWarehouseIds,
@@ -29,11 +38,13 @@ function buildOutboundConditions(
     conditions.push(eq(outbounds.status, status));
   }
 
-  if (raw.date_from) conditions.push(gte(outbounds.pickUpDate, raw.date_from));
-  if (raw.date_to) conditions.push(lte(outbounds.pickUpDate, raw.date_to));
+  const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
+  const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
+  if (dateFrom) conditions.push(gte(outbounds.pickUpDate, dateFrom));
+  if (dateTo) conditions.push(lte(outbounds.pickUpDate, dateTo));
 
-  if (raw.warehouse_id) {
-    const whId = Number(raw.warehouse_id);
+  const whId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
+  if (whId !== undefined) {
     if (allowedWarehouseIds !== null && !allowedWarehouseIds.includes(whId)) {
       conditions.push(sql`FALSE`);
     } else {
@@ -47,8 +58,9 @@ function buildOutboundConditions(
     }
   }
 
-  if (raw.customer_id) {
-    conditions.push(eq(outbounds.customerId, Number(raw.customer_id)));
+  const customerId = parseOptionalPositiveIntQuery(raw.customer_id, 'customer_id');
+  if (customerId !== undefined) {
+    conditions.push(eq(outbounds.customerId, customerId));
   }
 
   if (raw.q?.trim()) {
@@ -107,7 +119,17 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       .innerJoin(customers, eq(outbounds.customerId, customers.id))
       .leftJoin(warehouses, eq(outbounds.warehouseId, warehouses.id))
       .where(whereClause)
-      .orderBy(desc(outbounds.pickUpDate), desc(outbounds.id))
+      .orderBy(
+        ...(query.sort_by === 'fba_id'
+          ? [query.sort_dir === 'asc' ? asc(outbounds.fbaId) : desc(outbounds.fbaId), desc(outbounds.id)]
+          : query.sort_by === 'customer'
+            ? [query.sort_dir === 'asc' ? asc(customers.name) : desc(customers.name), desc(outbounds.id)]
+            : query.sort_by === 'status'
+              ? [query.sort_dir === 'asc' ? asc(outbounds.status) : desc(outbounds.status), desc(outbounds.id)]
+              : query.sort_by === 'pick_up_date' && query.sort_dir === 'asc'
+                ? [asc(outbounds.pickUpDate), asc(outbounds.id)]
+                : [desc(outbounds.pickUpDate), desc(outbounds.id)]),
+      )
       .limit(query.page_size)
       .offset(offset);
 
@@ -135,7 +157,23 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
 
     const raw = request.query as Record<string, string | undefined>;
     const allowedWh = getAllowedWarehouseIds(request.auth!);
+    if (shouldForceAsyncExport(raw.date_from, raw.date_to, raw.status === 'All' ? 'all' : undefined)) {
+      throw Errors.conflict(
+        'Export range is too large or unbounded for synchronous download. Queue an async export via POST /exports/outbounds.',
+      );
+    }
     const whereClause = buildOutboundConditions(raw, allowedWh);
+
+    const [{ total } = { total: 0 }] = await ctx.db
+      .select({ total: count() })
+      .from(outbounds)
+      .innerJoin(customers, eq(outbounds.customerId, customers.id))
+      .where(whereClause);
+    if (total > SYNC_EXPORT_MAX_ROWS) {
+      throw Errors.conflict(
+        `Export matches ${total} rows (limit ${SYNC_EXPORT_MAX_ROWS}). Queue an async export via POST /exports/outbounds.`,
+      );
+    }
 
     const rows = await ctx.db
       .select({
@@ -194,7 +232,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
   });
 
   app.get('/outbounds/:id', { preHandler: requireStaffPermissions('outbounds.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
     const [row] = await ctx.db
       .select({
         id: outbounds.id,
@@ -231,6 +269,9 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/outbounds', { preHandler: requireStaffPermissions('outbounds.create') }, async (request, reply) => {
     const body = createOutboundSchema.parse(request.body);
+    if (body.status === 'Shipped' && !request.auth!.permissions.has('outbounds.ship')) {
+      throw Errors.forbidden('Creating an outbound shipment directly as Shipped requires outbounds.ship.');
+    }
     const warehouseId = resolveWarehouseForWrite(request.auth!, body.warehouse_id, false);
 
     const [cust] = await ctx.db
@@ -239,6 +280,15 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       .where(and(eq(customers.id, body.customer_id), eq(customers.status, 'active')))
       .limit(1);
     if (!cust) throw Errors.badRequest('Selected customer does not exist or is inactive.');
+
+    if (warehouseId !== null) {
+      const [wh] = await ctx.db
+        .select({ id: warehouses.id })
+        .from(warehouses)
+        .where(and(eq(warehouses.id, warehouseId), eq(warehouses.status, 'active')))
+        .limit(1);
+      if (!wh) throw Errors.badRequest('Selected warehouse does not exist or is inactive.');
+    }
 
     const [dup] = await ctx.db
       .select({ id: outbounds.id })
@@ -267,11 +317,29 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
   });
 
   app.patch('/outbounds/:id', { preHandler: requireStaffPermissions('outbounds.edit') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
     const body = updateOutboundSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Outbound shipment not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);
+
+    if (body.status && body.status !== existing.status) {
+      if (existing.status === 'Canceled') {
+        throw Errors.conflict('Canceled outbound shipments cannot be transitioned back to Pending or Shipped.');
+      }
+      if (body.status === 'Shipped' && !request.auth!.permissions.has('outbounds.ship')) {
+        throw Errors.forbidden('Marking an outbound shipment as Shipped requires outbounds.ship.');
+      }
+    }
+
+    if (body.customer_id !== undefined && body.customer_id !== existing.customerId) {
+      const [cust] = await ctx.db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(and(eq(customers.id, body.customer_id), eq(customers.status, 'active')))
+        .limit(1);
+      if (!cust) throw Errors.badRequest('Selected customer does not exist or is inactive.');
+    }
 
     if (body.fba_id && body.fba_id !== existing.fbaId) {
       const [dup] = await ctx.db
@@ -286,6 +354,15 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       body.warehouse_id !== undefined
         ? resolveWarehouseForWrite(request.auth!, body.warehouse_id, false)
         : existing.warehouseId;
+
+    if (nextWh !== null && nextWh !== existing.warehouseId) {
+      const [wh] = await ctx.db
+        .select({ id: warehouses.id })
+        .from(warehouses)
+        .where(and(eq(warehouses.id, nextWh), eq(warehouses.status, 'active')))
+        .limit(1);
+      if (!wh) throw Errors.badRequest('Selected warehouse does not exist or is inactive.');
+    }
 
     const updated = await ctx.db
       .update(outbounds)
@@ -313,7 +390,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
   });
 
   app.post('/outbounds/:id/ship', { preHandler: requireStaffPermissions('outbounds.ship') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
     const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Outbound shipment not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);
@@ -321,23 +398,26 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       throw Errors.conflict('Only Pending outbound shipments can be marked Shipped.');
     }
 
-    const [updated] = await ctx.db
+    const updated = await ctx.db
       .update(outbounds)
       .set({
         status: 'Shipped',
         version: existing.version + 1,
         updatedAt: new Date(),
       })
-      .where(eq(outbounds.id, id))
+      .where(and(eq(outbounds.id, id), eq(outbounds.status, 'Pending')))
       .returning();
-    return updated;
+    if (updated.length === 0) {
+      throw Errors.conflict('Outbound shipment status changed concurrently. Please refresh.');
+    }
+    return updated[0];
   });
 
   app.post(
     '/outbounds/:id/delivery',
     { preHandler: requireStaffPermissions('outbounds.files.manage') },
     async (request) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
       const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
       if (!existing) throw Errors.notFound('Outbound shipment not found.');
       assertWarehouseReadable(request.auth!, existing.warehouseId);
@@ -356,7 +436,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       await ctx.podStorage.putObject(storageKey, buffer, detected.contentType);
 
       const oldKey = existing.deliveryStorageKey;
-      const [updated] = await ctx.db
+      const updatedRows = await ctx.db
         .update(outbounds)
         .set({
           deliveryStorageKey: storageKey,
@@ -367,20 +447,26 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
           version: existing.version + 1,
           updatedAt: new Date(),
         })
-        .where(eq(outbounds.id, id))
+        .where(and(eq(outbounds.id, id), ne(outbounds.status, 'Canceled')))
         .returning();
+
+      if (updatedRows.length === 0) {
+        await ctx.podStorage.deleteObject(storageKey).catch(() => undefined);
+        throw Errors.conflict('Cannot upload proof of delivery to a Canceled outbound shipment.');
+      }
+      const updated = updatedRows[0]!;
 
       if (oldKey) {
         await ctx.podStorage.deleteObject(oldKey).catch(() => undefined);
       }
 
       return {
-        id: updated!.id,
+        id: updated.id,
         has_delivery_file: true,
-        delivery_original_name: updated!.deliveryOriginalName,
-        delivery_size_bytes: updated!.deliverySizeBytes,
-        delivery_content_type: updated!.deliveryContentType,
-        delivery_sha256: updated!.deliverySha256,
+        delivery_original_name: updated.deliveryOriginalName,
+        delivery_size_bytes: updated.deliverySizeBytes,
+        delivery_content_type: updated.deliveryContentType,
+        delivery_sha256: updated.deliverySha256,
       };
     },
   );
@@ -389,7 +475,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
     '/outbounds/:id/delivery',
     { preHandler: requireStaffPermissions('outbounds.files.download') },
     async (request, reply) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
       const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
       if (!existing) throw Errors.notFound('Outbound shipment not found.');
       assertWarehouseReadable(request.auth!, existing.warehouseId);
@@ -413,7 +499,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
     '/outbounds/:id/delivery',
     { preHandler: requireStaffPermissions('outbounds.files.manage') },
     async (request) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
       const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
       if (!existing) throw Errors.notFound('Outbound shipment not found.');
       assertWarehouseReadable(request.auth!, existing.warehouseId);
@@ -423,7 +509,7 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
       if (!existing.deliveryStorageKey) return { ok: true };
 
       const oldKey = existing.deliveryStorageKey;
-      await ctx.db
+      const updated = await ctx.db
         .update(outbounds)
         .set({
           deliveryStorageKey: null,
@@ -434,14 +520,18 @@ export async function registerOutboundRoutes(app: FastifyInstance, ctx: AppConte
           version: existing.version + 1,
           updatedAt: new Date(),
         })
-        .where(eq(outbounds.id, id));
+        .where(and(eq(outbounds.id, id), ne(outbounds.status, 'Canceled')))
+        .returning({ id: outbounds.id });
+      if (updated.length === 0) {
+        throw Errors.conflict('Cannot remove proof of delivery on a Canceled outbound shipment.');
+      }
       await ctx.podStorage.deleteObject(oldKey).catch(() => undefined);
       return { ok: true };
     },
   );
 
   app.delete('/outbounds/:id', { preHandler: requireStaffPermissions('outbounds.delete') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'outbound ID');
     const [existing] = await ctx.db.select().from(outbounds).where(eq(outbounds.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Outbound shipment not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SEED_PROFILES } from '@whrep/contracts';
 import { hashPassword, verifyPassword } from './password.js';
 import { InMemoryRateLimiter } from './rate-limit.js';
+import { assertProductionRedisUrl } from './redis-production.js';
 import { InMemorySessionStore } from './sessions.js';
 import { verifyPodFileBuffer } from './storage.js';
 import { dateOnlyToEpochMs, getCurrentMonthRange, getTodayDateString } from './time.js';
@@ -74,17 +75,27 @@ describe('API security, auth, storage, and dynamic warehouse scoping', () => {
     expect(() => verifyPodFileBuffer(Buffer.alloc(0))).toThrow();
   });
 
-  it('creates, touches, and revokes all sessions for a user', async () => {
+  it('creates, touches, and revokes sessions for a user with optional exclusion', async () => {
     const store = new InMemorySessionStore();
     const s1 = await store.create(42, 'staff');
     const s2 = await store.create(42, 'staff');
     const other = await store.create(99, 'customer');
 
     expect(await store.getAndTouch(s1.sessionId)).not.toBeNull();
-    await store.revokeAllForUser(42);
-    expect(await store.getAndTouch(s1.sessionId)).toBeNull();
+    await store.revokeAllForUser(42, s1.sessionId);
+    expect(await store.getAndTouch(s1.sessionId)).not.toBeNull();
     expect(await store.getAndTouch(s2.sessionId)).toBeNull();
     expect(await store.getAndTouch(other.sessionId)).not.toBeNull();
+
+    await store.revokeAllForUser(42);
+    expect(await store.getAndTouch(s1.sessionId)).toBeNull();
+  });
+
+  it('requires auth or TLS for any production REDIS_URL', () => {
+    expect(() => assertProductionRedisUrl('redis://redis.internal:6379')).toThrow(/TLS.*authentication/i);
+    expect(() => assertProductionRedisUrl('redis://localhost:6379')).toThrow(/TLS.*authentication/i);
+    expect(() => assertProductionRedisUrl('rediss://redis.internal:6379')).not.toThrow();
+    expect(() => assertProductionRedisUrl('redis://:secret@redis.internal:6379')).not.toThrow();
   });
 
   it('enforces dynamic warehouse scope without hardcoded names', () => {

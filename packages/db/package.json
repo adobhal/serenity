@@ -17,6 +17,7 @@
     "lint": "eslint src",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
+    "seed:sample": "tsx src/seed-sample.ts",
     "import:legacy": "tsx src/import-legacy.ts",
     "test": "vitest run"
   },

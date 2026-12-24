@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
 import pino from 'pino';
 import { createDb } from '@whrep/db';
 import { RedisEventStreamAdapter } from '@whrep/events';
+import { loadWorkerConfig } from './config.js';
 import { LiveDropboxUploader, runNightlyBackupJob } from './jobs/nightly-backup.js';
 import { runOrphanPodCleanupJob } from './jobs/orphan-pod-cleanup.js';
 import {
@@ -14,15 +15,13 @@ import {
 } from './jobs/async-export.js';
 import { runWmsEventConsumerLoop } from './jobs/wms-stream-consumer.js';
 
-const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'info' : 'debug' });
-
 async function main() {
-  const databaseUrl = process.env.DATABASE_URL ?? 'postgres://whrep:whrep@localhost:5432/whrep';
-  const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
-  const { db, pool } = createDb(databaseUrl);
+  const config = loadWorkerConfig();
+  const logger = pino({ level: config.NODE_ENV === 'production' ? 'info' : 'debug' });
+  const { db, pool } = createDb(config.DATABASE_URL, { poolMax: config.DATABASE_POOL_MAX });
 
-  const bullConnection = new Redis(redisUrl, { maxRetriesPerRequest: null });
-  const streamRedis = new Redis(redisUrl, { maxRetriesPerRequest: 3 });
+  const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
+  const streamRedis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 
   const backupQueue = new Queue('whrep-scheduled', { connection: bullConnection });
 
@@ -30,8 +29,8 @@ async function main() {
   await backupQueue.upsertJobScheduler(
     'nightly-dropbox-backup',
     {
-      pattern: process.env.BACKUP_CRON ?? '0 2 * * *',
-      tz: process.env.APP_TIMEZONE ?? 'America/Los_Angeles',
+      pattern: config.BACKUP_CRON,
+      tz: config.APP_TIMEZONE,
     },
     {
       name: 'nightly_dropbox_backup',
@@ -52,14 +51,14 @@ async function main() {
   // Weekly orphan POD object cleanup (Section 17.1)
   await backupQueue.upsertJobScheduler(
     'orphan-pod-cleanup',
-    { pattern: process.env.ORPHAN_POD_CRON ?? '0 3 * * 0', tz: process.env.APP_TIMEZONE ?? 'America/Los_Angeles' },
+    { pattern: config.ORPHAN_POD_CRON, tz: config.APP_TIMEZONE },
     { name: 'orphan_pod_cleanup' },
   );
 
   const uploader = new LiveDropboxUploader(
-    process.env.DROPBOX_APP_KEY ?? '',
-    process.env.DROPBOX_APP_SECRET ?? '',
-    process.env.DROPBOX_REFRESH_TOKEN ?? '',
+    config.DROPBOX_APP_KEY,
+    config.DROPBOX_APP_SECRET,
+    config.DROPBOX_REFRESH_TOKEN,
   );
 
   const worker = new Worker(
@@ -69,48 +68,45 @@ async function main() {
         await runNightlyBackupJob({
           db,
           uploader,
-          inboundPath: process.env.DROPBOX_INBOUND_PATH ?? '/whrep-inbound/inbounds.csv',
-          outboundPath: process.env.DROPBOX_OUTBOUND_PATH ?? '/whrep-inbound/outbounds.csv',
+          inboundPath: config.DROPBOX_INBOUND_PATH,
+          outboundPath: config.DROPBOX_OUTBOUND_PATH,
         });
       } else if (job.name === 'ensure_wms_partitions') {
         await pool.query(`SELECT ensure_wms_events_partition(CURRENT_DATE)`);
         await pool.query(`SELECT ensure_wms_events_partition((CURRENT_DATE + INTERVAL '1 month')::DATE)`);
         await pool.query(`SELECT ensure_wms_events_partition((CURRENT_DATE + INTERVAL '2 months')::DATE)`);
       } else if (job.name === 'orphan_pod_cleanup') {
-        const result = await runOrphanPodCleanupJob(db);
+        const result = await runOrphanPodCleanupJob(db, config);
         logger.info(result, 'Orphan POD cleanup finished');
       } else if (job.name === 'async_export_inbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportInbounds(db, jobRunId, filters, filename);
+          await runAsyncExportInbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_outbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportOutbounds(db, jobRunId, filters, filename);
+          await runAsyncExportOutbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_extensiv') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportExtensiv(db, jobRunId, filters, filename);
+          await runAsyncExportExtensiv(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
@@ -123,7 +119,7 @@ async function main() {
   worker.on('completed', (job) => logger.info({ jobId: job.id, name: job.name }, 'Job completed'));
   worker.on('failed', (job, err) => {
     logger.error({ jobId: job?.id, name: job?.name, err }, 'Job failed');
-    const webhook = process.env.JOB_ALERT_WEBHOOK_URL?.trim();
+    const webhook = config.JOB_ALERT_WEBHOOK_URL.trim();
     if (webhook) {
       fetch(webhook, {
         method: 'POST',
@@ -139,21 +135,42 @@ async function main() {
   const abortController = new AbortController();
   const stream = new RedisEventStreamAdapter(
     streamRedis,
-    process.env.EVENT_STREAM_KEY ?? 'whrep:wms:events',
+    config.EVENT_STREAM_KEY,
+    1_000_000,
+    config.EVENT_STREAM_GROUP,
   );
   const consumerPromise = runWmsEventConsumerLoop({
     db,
     stream,
-    group: process.env.EVENT_STREAM_GROUP ?? 'whrep-billing-classifiers',
+    group: config.EVENT_STREAM_GROUP,
     consumerName: `${os.hostname()}-${process.pid}`,
-    batchSize: Number(process.env.EVENT_STREAM_BATCH_SIZE ?? 200),
+    batchSize: config.EVENT_STREAM_BATCH_SIZE,
     signal: abortController.signal,
     onBatchError: (err) => logger.error({ err }, 'WMS event stream batch error'),
   });
 
   logger.info('WHREP worker started (BullMQ scheduler + WMS event stream consumer).');
 
+  const metricsInterval = setInterval(() => {
+    void (async () => {
+      try {
+        const counts = await backupQueue.getJobCounts(
+          'waiting',
+          'active',
+          'delayed',
+          'failed',
+          'completed',
+        );
+        logger.info({ queue: counts }, 'worker queue snapshot');
+      } catch (err) {
+        logger.warn({ err }, 'worker metrics snapshot failed');
+      }
+    })();
+  }, 60_000);
+  metricsInterval.unref();
+
   const shutdown = async () => {
+    clearInterval(metricsInterval);
     abortController.abort();
     await Promise.allSettled([worker.close(), backupQueue.close(), consumerPromise]);
     await bullConnection.quit().catch(() => undefined);
@@ -166,6 +183,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  logger.error({ err }, 'Worker fatal startup error');
+  console.error('[worker] Fatal startup error:', err);
   process.exit(1);
 });

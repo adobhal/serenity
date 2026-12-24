@@ -267,9 +267,13 @@ export class LiveBillClient implements BillClient {
   }
 
   async listDraftInvoices(customerId: string): Promise<BillDraftInvoice[]> {
+    const trimmed = customerId.trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+      throw new Error('Invalid Bill.com customerId format.');
+    }
     const qs = new URLSearchParams({
       max: '10',
-      filters: `customerId:eq:${customerId},status:eq:DRAFT`,
+      filters: `customerId:eq:${trimmed},status:eq:DRAFT`,
     });
     const res = await this.v3Request<{ results?: BillDraftInvoice[] }>(`/invoices?${qs.toString()}`);
     return res.results ?? [];
@@ -301,7 +305,7 @@ export class LiveBillClient implements BillClient {
   async appendLinesToDraft(draftId: string, newLines: BillPushLine[]): Promise<BillDraftInvoice> {
     const draft = await this.getInvoice(draftId);
     const preservedLines = (draft.invoiceLineItems ?? [])
-      .filter((line) => line.id && (line.quantity ?? 0) !== 0 && (line.price ?? 0) !== 0)
+      .filter((line) => Boolean(line.id) && line.quantity !== undefined && line.price !== undefined)
       .map((line) => ({
         entity: 'InvoiceLineItem',
         id: line.id,

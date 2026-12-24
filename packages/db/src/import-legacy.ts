@@ -8,12 +8,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
+/** Domains documented in docs/MIGRATION.md but not yet implemented in this importer. */
+export const LEGACY_IMPORT_PENDING_SCOPES = [
+  'users and password hashes',
+  'inbound and outbound appointments',
+  'FBA removals, SKUs, and receipts',
+  'billing projects, items, trucking, and invoices',
+  'unmatched-customer reconciliation report',
+  'POD object storage migration',
+] as const;
+
 export interface MigrationVerificationReport {
   warehousesImported: number;
   customersImported: number;
   usersImported: number;
   unmatchedCustomerNames: string[];
   sequencesReset: boolean;
+  pendingImportScopes: readonly string[];
 }
 
 export async function runLegacyImport(options: {
@@ -103,6 +114,7 @@ export async function runLegacyImport(options: {
         usersImported: 0,
         unmatchedCustomerNames: [],
         sequencesReset: !options.dryRun,
+        pendingImportScopes: LEGACY_IMPORT_PENDING_SCOPES,
       };
     } catch (err) {
       await dstClient.query('ROLLBACK');

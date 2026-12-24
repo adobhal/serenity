@@ -43,7 +43,13 @@ export const PERMISSION_CATALOG = [
   {
     code: 'audit.view',
     group: 'Administration',
-    description: 'View audit log and nightly backup job status',
+    description: 'View audit log and background job run history',
+    userType: 'staff',
+  },
+  {
+    code: 'jobs.backup.trigger',
+    group: 'Administration',
+    description: 'Manually queue nightly Dropbox backup jobs',
     userType: 'staff',
   },
   {

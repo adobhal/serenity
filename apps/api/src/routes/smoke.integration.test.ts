@@ -27,6 +27,7 @@ describe.runIf(runSmoke)('live database smoke (RUN_DB_SMOKE=1)', () => {
     const ctx: AppContext = {
       config,
       db: created.db,
+      readDb: created.readDb,
       pool: created.pool,
       redis: null,
       sessionStore,

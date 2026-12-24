@@ -4,7 +4,7 @@ import { Button, Card, Checkbox, Form, Input, Select, Space, Switch, Table, Tag,
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, useAuth } from '@whrep/ui';
-import { useWarehousesLookup } from '../../hooks/useLookups.js';
+import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
 
 // ======================== USERS & PROFILES & AUDIT ========================
 interface UserRow {
@@ -95,8 +95,12 @@ export function UsersListPage() {
                     size="small"
                     type="link"
                     onClick={async () => {
-                      await api.post(`/users/${u.id}/reset-password`);
-                      message.success('Password reset sent.');
+                      try {
+                        await api.post(`/users/${u.id}/reset-password`);
+                        message.success('Password reset sent.');
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to send password reset.');
+                      }
                     }}
                   >
                     Reset Password
@@ -105,9 +109,13 @@ export function UsersListPage() {
                     size="small"
                     type="link"
                     onClick={async () => {
-                      await api.post(`/users/${u.id}/revoke-sessions`);
-                      message.success('Sessions revoked.');
-                      qc.invalidateQueries({ queryKey: ['users'] });
+                      try {
+                        await api.post(`/users/${u.id}/revoke-sessions`);
+                        message.success('Sessions revoked.');
+                        qc.invalidateQueries({ queryKey: ['users'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to revoke sessions.');
+                      }
                     }}
                   >
                     Revoke Sessions
@@ -133,10 +141,11 @@ export function UserFormPage({ mode }: { mode: 'create' | 'edit' }) {
     queryFn: () => api.get<{ items: Array<{ id: number; name: string; user_type: string }> }>('/profiles'),
   });
   const { data: whData } = useWarehousesLookup(true);
+  const { data: custData } = useCustomersLookup(typeWatch === 'customer');
   const { data: existing, isLoading } = useQuery({
     queryKey: ['user', id],
     enabled: mode === 'edit' && !!id,
-    queryFn: () => api.get<UserRow & { warehouse_ids: number[] }>(`/users/${id}`),
+    queryFn: () => api.get<UserRow & { warehouse_ids: number[]; customer_id?: number | null }>(`/users/${id}`),
   });
 
   React.useEffect(() => {
@@ -180,6 +189,15 @@ export function UserFormPage({ mode }: { mode: 'create' | 'edit' }) {
               .map((p) => ({ label: p.name, value: p.id }))}
           />
         </Form.Item>
+        {typeWatch === 'customer' && mode === 'create' && (
+          <Form.Item name="customer_id" label="Customer Tenant" rules={[{ required: true }]}>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))}
+            />
+          </Form.Item>
+        )}
         {typeWatch === 'staff' && (
           <>
             <Form.Item name="warehouse_scope" label="Warehouse Scope">
@@ -241,9 +259,13 @@ export function ProfilesListPage() {
                     size="small"
                     type="link"
                     onClick={async () => {
-                      await api.post(`/profiles/${r.id}/clone`, { name: `${r.name} Copy ${Date.now() % 1000}` });
-                      message.success('Profile cloned.');
-                      qc.invalidateQueries({ queryKey: ['profiles'] });
+                      try {
+                        await api.post(`/profiles/${r.id}/clone`, { name: `${r.name} Copy ${Date.now() % 1000}` });
+                        message.success('Profile cloned.');
+                        qc.invalidateQueries({ queryKey: ['profiles'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to clone profile.');
+                      }
                     }}
                   >
                     Clone

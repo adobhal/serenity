@@ -55,4 +55,28 @@ describe('ProtectedRoute', () => {
     renderProtected({ me: customerMe(), permissions: ['portal.inbounds.view'] });
     expect(screen.getAllByText(/access denied/i).length).toBeGreaterThan(0);
   });
+
+  it('allows access when anyPermissions matches one held permission', () => {
+    render(
+      <MemoryRouter initialEntries={['/jobs']}>
+        <Routes>
+          <Route
+            path="/jobs"
+            element={
+              <TestAuthProvider me={staffMe()} isLoading={false} permissions={['inbounds.export']}>
+                <ProtectedRoute
+                  permission="audit.view"
+                  anyPermissions={['audit.view', 'inbounds.export']}
+                  userType="staff"
+                >
+                  <div>jobs-content</div>
+                </ProtectedRoute>
+              </TestAuthProvider>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('jobs-content')).toBeInTheDocument();
+  });
 });

@@ -6,6 +6,7 @@ export interface PageCatalogEntry {
   label: string;
   path: string;
   permission: PermissionCode;
+  anyPermissions?: readonly PermissionCode[];
   showInNav?: boolean;
   navGroup?: string;
 }
@@ -27,7 +28,15 @@ export const STAFF_PAGE_CATALOG: readonly PageCatalogEntry[] = [
   { key: 'users', label: 'Users', path: '/users', permission: 'users.view', showInNav: true, navGroup: 'Access' },
   { key: 'profiles', label: 'Profiles', path: '/access/profiles', permission: 'access.profiles.view', showInNav: true, navGroup: 'Access' },
   { key: 'api-keys', label: 'API Keys', path: '/access/api-keys', permission: 'api_keys.manage', showInNav: true, navGroup: 'Access' },
-  { key: 'jobs-health', label: 'Jobs & Integrations', path: '/access/jobs', permission: 'audit.view', showInNav: true, navGroup: 'Access' },
+  {
+    key: 'jobs-health',
+    label: 'Jobs & Integrations',
+    path: '/access/jobs',
+    permission: 'audit.view',
+    anyPermissions: ['audit.view', 'inbounds.export', 'outbounds.export', 'extensiv.export'],
+    showInNav: true,
+    navGroup: 'Access',
+  },
   { key: 'audit', label: 'Audit Log', path: '/access/audit', permission: 'audit.view', showInNav: true, navGroup: 'Access' },
   { key: 'account', label: 'Account', path: '/account', permission: 'account.self', showInNav: false },
 ];
@@ -39,6 +48,16 @@ export const PORTAL_PAGE_CATALOG: readonly PageCatalogEntry[] = [
   { key: 'account', label: 'Account', path: '/account', permission: 'account.self', showInNav: false },
 ];
 
+export function canAccessPageEntry(
+  entry: PageCatalogEntry,
+  hasPerm: (permission: PermissionCode) => boolean,
+): boolean {
+  if (entry.anyPermissions && entry.anyPermissions.length > 0) {
+    return entry.anyPermissions.some((p) => hasPerm(p));
+  }
+  return hasPerm(entry.permission);
+}
+
 export function getLandingPath(userType: UserType, permissions: readonly string[]): string {
   const permSet = new Set(permissions);
   const catalog = userType === 'staff' ? STAFF_PAGE_CATALOG : PORTAL_PAGE_CATALOG;
@@ -48,6 +67,8 @@ export function getLandingPath(userType: UserType, permissions: readonly string[
   if (userType === 'customer' && permSet.has('portal.inbounds.view')) {
     return '/inbounds';
   }
-  const firstAllowed = catalog.find((entry) => entry.showInNav && permSet.has(entry.permission));
+  const firstAllowed = catalog.find(
+    (entry) => entry.showInNav && canAccessPageEntry(entry, (p) => permSet.has(p)),
+  );
   return firstAllowed ? firstAllowed.path : '/account';
 }

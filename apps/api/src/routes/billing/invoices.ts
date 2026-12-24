@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   createInvoiceSchema,
   paginationQuerySchema,
@@ -8,6 +8,7 @@ import {
 } from '@whrep/contracts';
 import {
   billableCharges,
+  billingCategories,
   billingCodes,
   idempotencyKeys,
   invoices,
@@ -20,16 +21,135 @@ import type { AppContext } from '../../context.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import type { BillPushLine } from '../../lib/bill-client.js';
 import { Errors } from '../../lib/errors.js';
+import {
+  parseOptionalDateQuery,
+  parseOptionalPositiveIntQuery,
+  parsePositiveIntId,
+} from '../../lib/params.js';
 import { getCurrentMonthRange } from '../../lib/time.js';
 import {
   assertWarehouseReadable,
   getAllowedWarehouseIds,
+  requireAnyStaffPermission,
   requireStaffPermissions,
   resolveWarehouseForWrite,
 } from '../../middleware/auth.js';
 import { recalculateInvoiceTotalTx } from './shared.js';
 
 export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
+  // ===========================
+  // BILLABLE CHARGES (WMS-generated charges eligible for invoicing)
+  // ===========================
+  app.get(
+    '/billable-charges',
+    { preHandler: requireAnyStaffPermission('invoices.view', 'billing.events.view') },
+    async (request) => {
+      const raw = request.query as Record<string, string | undefined>;
+      const query = paginationQuerySchema.parse(raw);
+      const offset = (query.page - 1) * query.page_size;
+      const allowedWh = getAllowedWarehouseIds(request.auth!);
+      const tz = ctx.config.APP_TIMEZONE;
+
+      const dateFrom =
+        raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_from, 'date_from');
+      const dateTo =
+        raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_to, 'date_to');
+
+      const conditions = [];
+      if (dateFrom) {
+        conditions.push(sql`(${billableCharges.occurredAt} AT TIME ZONE ${tz})::date >= ${dateFrom}::date`);
+      }
+      if (dateTo) {
+        conditions.push(sql`(${billableCharges.occurredAt} AT TIME ZONE ${tz})::date <= ${dateTo}::date`);
+      }
+      const whId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
+      if (whId !== undefined) {
+        if (allowedWh !== null && !allowedWh.includes(whId)) conditions.push(sql`FALSE`);
+        else conditions.push(eq(billableCharges.warehouseId, whId));
+      } else if (allowedWh !== null) {
+        conditions.push(allowedWh.length ? inArray(billableCharges.warehouseId, allowedWh) : sql`FALSE`);
+      }
+      if (raw.bill_customer_id) {
+        conditions.push(eq(billableCharges.billCustomerId, raw.bill_customer_id));
+      }
+      if (raw.unbilled_only === 'true') {
+        const includeInvoiceId = parseOptionalPositiveIntQuery(raw.include_invoice_id, 'include_invoice_id') ?? null;
+        const unbilledClause = and(
+          isNull(billableCharges.invoiceId),
+          eq(billableCharges.billedManually, false),
+          or(isNull(billableCharges.invoiceDetail), eq(billableCharges.invoiceDetail, '')),
+        )!;
+        if (includeInvoiceId) {
+          conditions.push(or(unbilledClause, eq(billableCharges.invoiceId, includeInvoiceId)));
+        } else {
+          conditions.push(unbilledClause);
+        }
+      }
+      if (query.q) {
+        const pattern = `%${query.q}%`;
+        conditions.push(
+          or(
+            ilike(billableCharges.description, pattern),
+            ilike(billableCharges.billCustomerName, pattern),
+            ilike(billingCodes.code, pattern),
+          ),
+        );
+      }
+
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const [{ total } = { total: 0 }] = await ctx.db
+        .select({ total: count() })
+        .from(billableCharges)
+        .innerJoin(billingCodes, eq(billableCharges.billingCodeId, billingCodes.id))
+        .where(whereClause);
+
+      const rows = await ctx.db
+        .select({
+          id: billableCharges.id,
+          source_event_id: billableCharges.sourceEventId,
+          wms_connection_id: billableCharges.wmsConnectionId,
+          billing_category_id: billableCharges.billingCategoryId,
+          billing_category_name: billingCategories.name,
+          billing_code_id: billableCharges.billingCodeId,
+          billing_code: billingCodes.code,
+          billing_code_name: billingCodes.name,
+          warehouse_id: billableCharges.warehouseId,
+          warehouse_name: warehouses.name,
+          customer_id: billableCharges.customerId,
+          bill_customer_id: billableCharges.billCustomerId,
+          bill_customer_name: billableCharges.billCustomerName,
+          description: billableCharges.description,
+          quantity: billableCharges.quantity,
+          unit_price: billableCharges.unitPrice,
+          total: billableCharges.total,
+          occurred_at: billableCharges.occurredAt,
+          invoice_id: billableCharges.invoiceId,
+          invoice_detail: billableCharges.invoiceDetail,
+          billed_manually: billableCharges.billedManually,
+          created_at: billableCharges.createdAt,
+        })
+        .from(billableCharges)
+        .innerJoin(billingCodes, eq(billableCharges.billingCodeId, billingCodes.id))
+        .innerJoin(billingCategories, eq(billableCharges.billingCategoryId, billingCategories.id))
+        .innerJoin(warehouses, eq(billableCharges.warehouseId, warehouses.id))
+        .where(whereClause)
+        .orderBy(desc(billableCharges.occurredAt), desc(billableCharges.id))
+        .limit(query.page_size)
+        .offset(offset);
+
+      return {
+        items: rows,
+        pagination: {
+          page: query.page,
+          page_size: query.page_size,
+          total_items: total,
+          total_pages: Math.ceil(total / query.page_size),
+        },
+        summary: {},
+      };
+    },
+  );
+
   // ===========================
   // INVOICES & TWO-PHASE BILL.COM PUSH
   // ===========================
@@ -39,15 +159,18 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
     const offset = (query.page - 1) * query.page_size;
     const allowedWh = getAllowedWarehouseIds(request.auth!);
 
-    const defaultRange = getCurrentMonthRange(ctx.config.APP_TIMEZONE);
-    const dateFrom = raw.all_dates === 'true' ? undefined : raw.date_from ?? defaultRange.from;
-    const dateTo = raw.all_dates === 'true' ? undefined : raw.date_to ?? defaultRange.to;
+    const tz = ctx.config.APP_TIMEZONE;
+    const defaultRange = getCurrentMonthRange(tz);
+    const dateFrom =
+      raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_from, 'date_from') ?? defaultRange.from;
+    const dateTo =
+      raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_to, 'date_to') ?? defaultRange.to;
 
     const conditions = [];
-    if (dateFrom) conditions.push(sql`${invoices.createdAt}::date >= ${dateFrom}::date`);
-    if (dateTo) conditions.push(sql`${invoices.createdAt}::date <= ${dateTo}::date`);
-    if (raw.warehouse_id) {
-      const whId = Number(raw.warehouse_id);
+    if (dateFrom) conditions.push(sql`(${invoices.createdAt} AT TIME ZONE ${tz})::date >= ${dateFrom}::date`);
+    if (dateTo) conditions.push(sql`(${invoices.createdAt} AT TIME ZONE ${tz})::date <= ${dateTo}::date`);
+    const whId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
+    if (whId !== undefined) {
       if (allowedWh !== null && !allowedWh.includes(whId)) conditions.push(sql`FALSE`);
       else conditions.push(eq(invoices.warehouseId, whId));
     } else if (allowedWh !== null) {
@@ -87,7 +210,15 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
       .from(invoices)
       .innerJoin(warehouses, eq(invoices.warehouseId, warehouses.id))
       .where(whereClause)
-      .orderBy(desc(invoices.createdAt), desc(invoices.id))
+      .orderBy(
+        ...(query.sort_by === 'total'
+          ? [query.sort_dir === 'asc' ? asc(invoices.total) : desc(invoices.total), desc(invoices.id)]
+          : query.sort_by === 'customer'
+            ? [query.sort_dir === 'asc' ? asc(invoices.billCustomerName) : desc(invoices.billCustomerName), desc(invoices.id)]
+            : query.sort_by === 'created_at' && query.sort_dir === 'asc'
+              ? [asc(invoices.createdAt), asc(invoices.id)]
+              : [desc(invoices.createdAt), desc(invoices.id)]),
+      )
       .limit(query.page_size)
       .offset(offset);
 
@@ -104,7 +235,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.get('/invoices/:id', { preHandler: requireStaffPermissions('invoices.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'invoice ID');
     const [inv] = await ctx.db
       .select({
         id: invoices.id,
@@ -149,15 +280,74 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
     return {
       ...inv,
       projects: linkedProjects.map((p) => ({
-        ...p,
-        items: items.filter((i) => i.projectId === p.id),
+        id: p.id,
+        bill_customer_id: p.billCustomerId,
+        bill_customer_name: p.billCustomerName,
+        warehouse_id: p.warehouseId,
+        due_date: p.dueDate,
+        notes: p.notes,
+        total: p.total,
+        lead_user_id: p.leadUserId,
+        invoice_id: p.invoiceId,
+        invoice_detail: p.invoiceDetail,
+        billed_manually: p.billedManually,
+        version: p.version,
+        created_at: p.createdAt,
+        items: items
+          .filter((i) => i.projectId === p.id)
+          .map((i) => ({
+            id: i.id,
+            bill_item_id: i.billItemId,
+            name: i.name,
+            description: i.description,
+            quantity: i.quantity,
+            unit_price: Number(i.unitPrice),
+            line_total: Number(i.lineTotal),
+          })),
       })),
       trucking: linkedTrucking.map((t) => {
-        if (canSeeCosts) return t;
-        const { cost: _c, priceQuoted: _q, ...redacted } = t;
-        return redacted;
+        const base = {
+          id: t.id,
+          bill_customer_id: t.billCustomerId,
+          bill_customer_name: t.billCustomerName,
+          warehouse_id: t.warehouseId,
+          pro_number: t.proNumber,
+          description: t.description,
+          extensiv_transaction_id: t.extensivTransactionId,
+          carrier_order_number: t.carrierOrderNumber,
+          ticket_reference: t.ticketReference,
+          price_billed: t.priceBilled,
+          delivery_status: t.deliveryStatus,
+          invoice_id: t.invoiceId,
+          invoice_detail: t.invoiceDetail,
+          billed_manually: t.billedManually,
+          version: t.version,
+          created_at: t.createdAt,
+        };
+        if (canSeeCosts) {
+          return { ...base, cost: t.cost, price_quoted: t.priceQuoted };
+        }
+        return base;
       }),
-      billable_charges: linkedCharges,
+      billable_charges: linkedCharges.map((c) => ({
+        id: c.id,
+        source_event_id: c.sourceEventId,
+        wms_connection_id: c.wmsConnectionId,
+        billing_category_id: c.billingCategoryId,
+        billing_code_id: c.billingCodeId,
+        warehouse_id: c.warehouseId,
+        customer_id: c.customerId,
+        bill_customer_id: c.billCustomerId,
+        bill_customer_name: c.billCustomerName,
+        description: c.description,
+        quantity: c.quantity,
+        unit_price: c.unitPrice,
+        total: c.total,
+        occurred_at: c.occurredAt,
+        invoice_id: c.invoiceId,
+        invoice_detail: c.invoiceDetail,
+        billed_manually: c.billedManually,
+      })),
     };
   });
 
@@ -223,8 +413,15 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
           throw Errors.badRequest('One or more selected billable charges do not exist.');
         }
         for (const c of lockedC) {
-          if (c.invoiceId !== null || c.billedManually) {
+          if (
+            c.invoiceId !== null ||
+            c.billedManually ||
+            (c.invoiceDetail && c.invoiceDetail.trim() !== '')
+          ) {
             throw Errors.conflict(`Billable charge #${c.id} is already invoiced or billed.`);
+          }
+          if (c.billCustomerId !== body.bill_customer_id || c.warehouseId !== warehouseId) {
+            throw Errors.badRequest(`Billable charge #${c.id} does not match invoice customer or warehouse.`);
           }
         }
       }
@@ -270,7 +467,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.patch('/invoices/:id', { preHandler: requireStaffPermissions('invoices.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'invoice ID');
     const body = updateInvoiceSchema.parse(request.body);
 
     const [existing] = await ctx.db.select().from(invoices).where(eq(invoices.id, id)).limit(1);
@@ -284,6 +481,8 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
     if (existing.pushStatus === 'pending') {
       throw Errors.conflict('Invoice push is currently pending reconciliation.');
     }
+
+    const preservedDetail = isPushed ? existing.invoiceNumberInBill : null;
 
     const updated = await ctx.db.transaction(async (tx) => {
       // Unlink previously linked rows that are no longer selected
@@ -306,8 +505,15 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
           .from(projects)
           .where(inArray(projects.id, body.project_ids))
           .for('update');
+        if (lockedP.length !== body.project_ids.length) {
+          throw Errors.badRequest('One or more selected projects do not exist.');
+        }
         for (const p of lockedP) {
-          if (p.invoiceId !== null || p.billedManually) {
+          if (
+            p.invoiceId !== null ||
+            p.billedManually ||
+            (p.invoiceDetail && p.invoiceDetail.trim() !== '')
+          ) {
             throw Errors.conflict(`Project #${p.id} is already linked to another invoice or billed.`);
           }
           if (p.billCustomerId !== existing.billCustomerId || p.warehouseId !== existing.warehouseId) {
@@ -316,7 +522,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
         }
         await tx
           .update(projects)
-          .set({ invoiceId: id, updatedAt: new Date() })
+          .set({ invoiceId: id, invoiceDetail: preservedDetail, updatedAt: new Date() })
           .where(inArray(projects.id, body.project_ids));
       }
 
@@ -326,8 +532,15 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
           .from(trucking)
           .where(inArray(trucking.id, body.trucking_ids))
           .for('update');
+        if (lockedT.length !== body.trucking_ids.length) {
+          throw Errors.badRequest('One or more selected trucking rows do not exist.');
+        }
         for (const t of lockedT) {
-          if (t.invoiceId !== null || t.billedManually) {
+          if (
+            t.invoiceId !== null ||
+            t.billedManually ||
+            (t.invoiceDetail && t.invoiceDetail.trim() !== '')
+          ) {
             throw Errors.conflict(`Trucking #${t.id} is already linked to another invoice or billed.`);
           }
           if (t.billCustomerId !== existing.billCustomerId || t.warehouseId !== existing.warehouseId) {
@@ -336,7 +549,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
         }
         await tx
           .update(trucking)
-          .set({ invoiceId: id, updatedAt: new Date() })
+          .set({ invoiceId: id, invoiceDetail: preservedDetail, updatedAt: new Date() })
           .where(inArray(trucking.id, body.trucking_ids));
       }
 
@@ -350,16 +563,20 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
           throw Errors.badRequest('One or more selected billable charges do not exist.');
         }
         for (const c of lockedC) {
-          if (c.invoiceId !== null && c.invoiceId !== id) {
-            throw Errors.conflict(`Billable charge #${c.id} is already linked to another invoice.`);
+          if (
+            (c.invoiceId !== null && c.invoiceId !== id) ||
+            c.billedManually ||
+            (c.invoiceDetail && c.invoiceDetail.trim() !== '')
+          ) {
+            throw Errors.conflict(`Billable charge #${c.id} is already linked to another invoice or billed.`);
           }
-          if (c.billedManually) {
-            throw Errors.conflict(`Billable charge #${c.id} is already marked billed.`);
+          if (c.billCustomerId !== existing.billCustomerId || c.warehouseId !== existing.warehouseId) {
+            throw Errors.badRequest(`Billable charge #${c.id} does not match invoice customer/warehouse.`);
           }
         }
         await tx
           .update(billableCharges)
-          .set({ invoiceId: id, updatedAt: new Date() })
+          .set({ invoiceId: id, invoiceDetail: preservedDetail, updatedAt: new Date() })
           .where(inArray(billableCharges.id, body.billable_charge_ids));
       }
 
@@ -400,11 +617,14 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.delete('/invoices/:id', { preHandler: requireStaffPermissions('invoices.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'invoice ID');
     const [existing] = await ctx.db.select().from(invoices).where(eq(invoices.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Invoice not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);
 
+    if (existing.pushStatus === 'pending') {
+      throw Errors.conflict('Invoice push is currently pending reconciliation and cannot be deleted.');
+    }
     const isPushed = existing.pushStatus === 'pushed' || !!existing.invoiceInBill;
     if (isPushed && !request.auth!.permissions.has('billing.lock.override')) {
       throw Errors.conflict('Pushed invoices cannot be deleted without billing.lock.override.');
@@ -448,7 +668,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
     '/invoices/:id/push-to-bill',
     { preHandler: requireStaffPermissions('invoices.push', 'bill.catalog.read') },
     async (request) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'invoice ID');
       const body = pushInvoiceToBillSchema.parse(request.body);
 
       const lockKey = `whrep:lock:invoice_push:${id}`;
@@ -660,7 +880,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
     '/invoices/:id/reconcile-push',
     { preHandler: requireStaffPermissions('invoices.push', 'bill.catalog.read') },
     async (request) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'invoice ID');
       const body = (request.body as { confirm_applied?: boolean } | undefined) ?? {};
       const [inv] = await ctx.db.select().from(invoices).where(eq(invoices.id, id)).limit(1);
       if (!inv) throw Errors.notFound('Invoice not found.');
@@ -698,6 +918,20 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
             .update(trucking)
             .set({ invoiceDetail: draft.invoiceNumber, updatedAt: now })
             .where(eq(trucking.invoiceId, id));
+          await tx
+            .update(billableCharges)
+            .set({ invoiceDetail: draft.invoiceNumber, updatedAt: now })
+            .where(eq(billableCharges.invoiceId, id));
+        });
+        await writeAuditLog(ctx.db, {
+          actorUserId: request.auth!.userId,
+          actorEmail: request.auth!.email,
+          action: 'invoice.reconcile_push.confirmed',
+          targetType: 'invoice',
+          targetId: id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          afterState: { push_status: 'pushed', invoice_number_in_bill: draft.invoiceNumber },
         });
         return { reconciled: true, push_status: 'pushed', draft };
       }
@@ -706,6 +940,16 @@ export async function registerInvoiceRoutes(app: FastifyInstance, ctx: AppContex
           .update(invoices)
           .set({ pushStatus: 'none', pushError: null, updatedAt: new Date() })
           .where(eq(invoices.id, id));
+        await writeAuditLog(ctx.db, {
+          actorUserId: request.auth!.userId,
+          actorEmail: request.auth!.email,
+          action: 'invoice.reconcile_push.reset',
+          targetType: 'invoice',
+          targetId: id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          afterState: { push_status: 'none' },
+        });
         return { reconciled: true, push_status: 'none', draft };
       }
 

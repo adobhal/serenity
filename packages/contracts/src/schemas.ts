@@ -55,6 +55,64 @@ export const apiErrorSchema = z.object({
   details: z.unknown().optional(),
 });
 
+export const paginationMetaSchema = z.object({
+  page: z.number().int(),
+  page_size: z.number().int(),
+  total_items: z.number().int(),
+  total_pages: z.number().int(),
+});
+
+export const authMeResponseSchema = z.object({
+  user: z.object({
+    id: z.number().int(),
+    first_name: z.string(),
+    last_name: z.string(),
+    full_name: z.string(),
+    email: z.string().email(),
+    user_type: z.enum(['staff', 'customer']),
+  }),
+  profile: z.object({
+    id: z.number().int(),
+    name: z.string(),
+  }),
+  permissions: z.array(z.string()),
+  warehouse_scope: z.enum(['all', 'restricted']),
+  assigned_warehouses: z.array(
+    z.object({
+      id: z.number().int(),
+      name: z.string(),
+      code: z.string().nullable(),
+    }),
+  ),
+  tenant: z
+    .object({
+      id: z.number().int(),
+      name: z.string(),
+    })
+    .nullable(),
+  landing_path: z.string(),
+  csrf_token: z.string().nullable(),
+});
+
+export const csrfResponseSchema = z.object({
+  csrf_token: z.string().nullable(),
+});
+
+export const loginSuccessSchema = z.object({
+  ok: z.literal(true),
+  csrf_token: z.string(),
+  user_type: z.enum(['staff', 'customer']),
+});
+
+export const healthLiveSchema = z.object({
+  status: z.literal('ok'),
+});
+
+export const healthReadySchema = z.object({
+  status: z.enum(['ready', 'degraded']),
+  checks: z.record(z.string()),
+});
+
 // Auth schemas
 export const loginRequestSchema = z.object({
   email: z.string().trim().email(),
@@ -72,6 +130,12 @@ export const forgotPasswordSchema = z.object({
 
 export const resetPasswordSchema = z.object({
   uid: z.coerce.number().int().positive(),
+  token: z.string().min(16),
+  password: passwordPolicySchema,
+});
+
+/** Opaque invite/reset link redemption (token lookup without user id in the URL). */
+export const tokenPasswordConsumeSchema = z.object({
   token: z.string().min(16),
   password: passwordPolicySchema,
 });

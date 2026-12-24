@@ -26,5 +26,9 @@ export function resolveExportWarehouseIds(filters: Record<string, unknown>): {
     return { mode: 'single', ids: [requestedId] };
   }
 
-  return { mode: 'all', ids: [] };
+  if (filters.export_unrestricted === true) {
+    return { mode: 'all', ids: [] };
+  }
+
+  return { mode: 'none', ids: [] };
 }

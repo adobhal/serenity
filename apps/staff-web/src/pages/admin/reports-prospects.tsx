@@ -51,12 +51,16 @@ export function ReportsPage() {
         <Button
           type="primary"
           disabled={!hasPermission('fba.report')}
-          onClick={() =>
-            api.download('/fba-removals/report-by-sku', {
-              query: { date_from: dateFrom || undefined, date_to: dateTo || undefined, warehouse_id: warehouseId || undefined },
-              fallbackFilename: 'fba-removals-by-sku.csv',
-            })
-          }
+          onClick={async () => {
+            try {
+              await api.download('/fba-removals/report-by-sku', {
+                query: { date_from: dateFrom || undefined, date_to: dateTo || undefined, warehouse_id: warehouseId || undefined },
+                fallbackFilename: 'fba-removals-by-sku.csv',
+              });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Download failed.');
+            }
+          }}
         >
           Download FBA SKU CSV
         </Button>
@@ -67,20 +71,24 @@ export function ReportsPage() {
           type="primary"
           disabled={!hasPermission('inbounds.export')}
           onClick={async () => {
-            const filters = {
-              view: 'all',
-              date_from: dateFrom || undefined,
-              date_to: dateTo || undefined,
-              warehouse_id: warehouseId || undefined,
-            };
-            if (shouldQueueAsyncExport(dateFrom, dateTo)) {
-              await queueExportJob('inbounds', filters);
-              return;
+            try {
+              const filters = {
+                view: 'all',
+                date_from: dateFrom || undefined,
+                date_to: dateTo || undefined,
+                warehouse_id: warehouseId || undefined,
+              };
+              if (shouldQueueAsyncExport(dateFrom, dateTo, false, 'all')) {
+                await queueExportJob('inbounds', filters);
+                return;
+              }
+              await api.download('/inbounds/export', {
+                query: filters,
+                fallbackFilename: 'inbounds-report.csv',
+              });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Export failed.');
             }
-            await api.download('/inbounds/export', {
-              query: filters,
-              fallbackFilename: 'inbounds-report.csv',
-            });
           }}
         >
           Download Inbounds CSV
@@ -92,19 +100,23 @@ export function ReportsPage() {
           type="primary"
           disabled={!hasPermission('outbounds.export')}
           onClick={async () => {
-            const filters = {
-              date_from: dateFrom || undefined,
-              date_to: dateTo || undefined,
-              warehouse_id: warehouseId || undefined,
-            };
-            if (shouldQueueAsyncExport(dateFrom, dateTo)) {
-              await queueExportJob('outbounds', filters);
-              return;
+            try {
+              const filters = {
+                date_from: dateFrom || undefined,
+                date_to: dateTo || undefined,
+                warehouse_id: warehouseId || undefined,
+              };
+              if (shouldQueueAsyncExport(dateFrom, dateTo)) {
+                await queueExportJob('outbounds', filters);
+                return;
+              }
+              await api.download('/outbounds/export', {
+                query: { ...filters, status: 'All' },
+                fallbackFilename: 'outbounds-report.csv',
+              });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Export failed.');
             }
-            await api.download('/outbounds/export', {
-              query: { ...filters, status: 'All' },
-              fallbackFilename: 'outbounds-report.csv',
-            });
           }}
         >
           Download Outbounds CSV
@@ -181,7 +193,32 @@ export function ProspectFormPage() {
         )}
         <Space>
           {step > 0 && <Button onClick={() => setStep((s) => s - 1)}>Previous</Button>}
-          {step < 3 && <Button type="primary" onClick={() => setStep((s) => s + 1)}>Next</Button>}
+          {step < 3 && (
+            <Button
+              type="primary"
+              onClick={async () => {
+                const stepFields: Record<number, string[]> = {
+                  0: ['business_type', 'contract_period', 'required_start_date'],
+                  1: ['pallets_per_month', 'stackable_or_rack', 'total_skus'],
+                  2: [
+                    'monthly_inbound_amount',
+                    'monthly_inbound_units',
+                    'outbound_orders_per_month',
+                    'skus_per_order',
+                    businessType === 'B2B' ? 'wholesale_carton_size' : 'retail_each_size',
+                  ],
+                };
+                try {
+                  await form.validateFields(stepFields[step] ?? []);
+                  setStep((s) => s + 1);
+                } catch {
+                  // Ant Design renders inline validation messages
+                }
+              }}
+            >
+              Next
+            </Button>
+          )}
           {step === 3 && <Button type="primary" htmlType="submit">Submit Evaluation</Button>}
         </Space>
       </Form>
@@ -191,17 +228,34 @@ export function ProspectFormPage() {
 
 export function ProspectsListPage() {
   const [params, setParams] = useSearchParams();
+  const q = params.get('q') ?? '';
   const page = Number(params.get('page') ?? 1);
   const { data, isLoading } = useQuery({
-    queryKey: ['prospects', page],
+    queryKey: ['prospects', q, page],
     queryFn: () =>
       api.get<ListResponse<{ id: number; business_type: string; submitted_by_name: string; created_at: string }>>(
         '/prospects',
-        { page },
+        { q: q || undefined, page },
       ),
   });
+  const setParam = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    if (k !== 'page') next.set('page', '1');
+    setParams(next);
+  };
   return (
     <Card title="Prospect Submissions">
+      <Space className="whrep-mb-16">
+        <Input.Search
+          placeholder="Search type, submitter, answers"
+          defaultValue={q}
+          onSearch={(v) => setParam('q', v)}
+          allowClear
+          style={{ width: 280 }}
+        />
+      </Space>
       <Table
         rowKey="id"
         loading={isLoading}
@@ -209,7 +263,7 @@ export function ProspectsListPage() {
           current: data?.pagination.page ?? 1,
           pageSize: data?.pagination.page_size ?? 50,
           total: data?.pagination.total_items ?? 0,
-          onChange: (p) => setParams(new URLSearchParams({ page: String(p) })),
+          onChange: (p) => setParam('page', String(p)),
         }}
         dataSource={data?.items ?? []}
         columns={[

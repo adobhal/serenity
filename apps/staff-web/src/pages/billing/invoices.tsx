@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Descriptions, Input, Modal, Popconfirm, Select, Space, Table, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Descriptions, Input, Modal, Popconfirm, Select, Space, Table, message } from 'antd';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, formatCurrency, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
@@ -10,7 +10,31 @@ import type { BillCustomer, BillDraft } from './types.js';
 import type { ProjectRow } from './projects.js';
 import type { TruckingRow } from './trucking.js';
 
+function getCurrentMonthBounds(): { from: string; to: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const lastDay = new Date(y, m, 0).getDate();
+  const mm = String(m).padStart(2, '0');
+  return {
+    from: `${y}-${mm}-01`,
+    to: `${y}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
 // ======================== INVOICES ========================
+interface BillableChargeRow {
+  id: number;
+  billing_code?: string;
+  billing_code_name?: string;
+  description: string;
+  quantity: string;
+  unit_price: string;
+  total: string;
+  occurred_at: string;
+  invoice_id: number | null;
+}
+
 interface InvoiceRow {
   id: number;
   bill_customer_id: string;
@@ -22,12 +46,14 @@ interface InvoiceRow {
   description: string | null;
   total: string;
   push_status: string;
+  push_target_bill_invoice_id?: string | null;
   push_error?: string | null;
   invoice_in_bill: string | null;
   invoice_number_in_bill: string | null;
   version: number;
   projects?: ProjectRow[];
   trucking?: TruckingRow[];
+  billable_charges?: BillableChargeRow[];
 }
 
 export function InvoicesListPage() {
@@ -35,15 +61,21 @@ export function InvoicesListPage() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const warehouseId = params.get('warehouse_id') ?? '';
+  const dateFrom = params.get('date_from') ?? '';
+  const dateTo = params.get('date_to') ?? '';
+  const allDates = params.get('all_dates') === 'true';
   const q = params.get('q') ?? '';
   const page = Number(params.get('page') ?? 1);
   const { data: whData } = useWarehousesLookup(true);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['invoices', warehouseId, q, page],
+    queryKey: ['invoices', warehouseId, dateFrom, dateTo, allDates, q, page],
     queryFn: () =>
       api.get<ListResponse<InvoiceRow>>('/invoices', {
         warehouse_id: warehouseId || undefined,
+        date_from: !allDates ? dateFrom || undefined : undefined,
+        date_to: !allDates ? dateTo || undefined : undefined,
+        all_dates: allDates ? 'true' : undefined,
         q: q || undefined,
         page,
       }),
@@ -77,6 +109,23 @@ export function InvoicesListPage() {
           style={{ width: 180 }}
           options={(whData?.items ?? []).map((w) => ({ label: w.name, value: String(w.id) }))}
         />
+        <Input
+          type="date"
+          disabled={allDates}
+          value={dateFrom}
+          onChange={(e) => setParam('date_from', e.target.value)}
+          style={{ width: 150 }}
+        />
+        <Input
+          type="date"
+          disabled={allDates}
+          value={dateTo}
+          onChange={(e) => setParam('date_to', e.target.value)}
+          style={{ width: 150 }}
+        />
+        <Checkbox checked={allDates} onChange={(e) => setParam('all_dates', e.target.checked ? 'true' : '')}>
+          All dates
+        </Checkbox>
         <Input.Search placeholder="Client or description" defaultValue={q} onSearch={(v) => setParam('q', v)} allowClear style={{ width: 240 }} />
       </Space>
 
@@ -101,22 +150,32 @@ export function InvoicesListPage() {
           {
             title: 'Actions',
             render: (_, r) => {
-              const locked = r.push_status === 'pushed';
+              const isPending = r.push_status === 'pending';
+              const isPushed = r.push_status === 'pushed';
+              const hasOverride = hasPermission('billing.lock.override');
               const canEdit =
                 hasPermission('invoices.manage') &&
-                (r.push_status === 'none' || r.push_status === 'failed');
-              const canMutate = hasPermission('invoices.manage') && (!locked || hasPermission('billing.lock.override'));
+                !isPending &&
+                (!isPushed || hasOverride);
+              const canDelete =
+                hasPermission('invoices.manage') &&
+                !isPending &&
+                (!isPushed || hasOverride);
               return (
                 <Space size="small">
                   <Link to={`/invoices/view/${r.id}`}>View</Link>
                   {canEdit && <Link to={`/invoices/edit/${r.id}`}>Edit</Link>}
-                  {canMutate && (
+                  {canDelete && (
                     <Popconfirm
                       title="Delete this local invoice?"
                       onConfirm={async () => {
-                        await api.delete(`/invoices/${r.id}`);
-                        message.success('Invoice deleted.');
-                        qc.invalidateQueries({ queryKey: ['invoices'] });
+                        try {
+                          await api.delete(`/invoices/${r.id}`);
+                          message.success('Invoice deleted.');
+                          qc.invalidateQueries({ queryKey: ['invoices'] });
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : 'Failed to delete invoice.');
+                        }
                       }}
                     >
                       <Button size="small" type="link" danger>Delete</Button>
@@ -134,17 +193,20 @@ export function InvoicesListPage() {
 
 export function InvoiceComposePage() {
   const navigate = useNavigate();
+  const { me, hasPermission } = useAuth();
   const { id: invoiceIdParam } = useParams();
   const isEdit = Boolean(invoiceIdParam);
   const invoiceId = invoiceIdParam ? Number(invoiceIdParam) : undefined;
+  const defaultMonth = React.useMemo(() => getCurrentMonthBounds(), []);
 
   const [billCustomerId, setBillCustomerId] = useState<string>('');
   const [warehouseId, setWarehouseId] = useState<number | undefined>();
-  const [dateFrom, setDateFrom] = useState('2026-12-01');
-  const [dateTo, setDateTo] = useState('2026-12-31');
+  const [dateFrom, setDateFrom] = useState(defaultMonth.from);
+  const [dateTo, setDateTo] = useState(defaultMonth.to);
   const [description, setDescription] = useState('');
   const [selectedProjects, setSelectedProjects] = useState<number[]>([]);
   const [selectedTrucking, setSelectedTrucking] = useState<number[]>([]);
+  const [selectedCharges, setSelectedCharges] = useState<number[]>([]);
   const [invoiceVersion, setInvoiceVersion] = useState(1);
 
   const { data: existingInvoice, isLoading: loadingInvoice } = useQuery({
@@ -154,21 +216,27 @@ export function InvoiceComposePage() {
   });
 
   React.useEffect(() => {
-    if (!existingInvoice) return;
-    setBillCustomerId(existingInvoice.bill_customer_id);
-    setWarehouseId(existingInvoice.warehouse_id);
-    setDateFrom(existingInvoice.date_from);
-    setDateTo(existingInvoice.date_to);
-    setDescription(existingInvoice.description ?? '');
-    setInvoiceVersion(existingInvoice.version);
-    setSelectedProjects((existingInvoice.projects ?? []).map((p) => p.id));
-    setSelectedTrucking((existingInvoice.trucking ?? []).map((t) => t.id));
-  }, [existingInvoice]);
+    if (existingInvoice) {
+      setBillCustomerId(existingInvoice.bill_customer_id);
+      setWarehouseId(existingInvoice.warehouse_id);
+      setDateFrom(existingInvoice.date_from);
+      setDateTo(existingInvoice.date_to);
+      setDescription(existingInvoice.description ?? '');
+      setInvoiceVersion(existingInvoice.version);
+      setSelectedProjects((existingInvoice.projects ?? []).map((p) => p.id));
+      setSelectedTrucking((existingInvoice.trucking ?? []).map((t) => t.id));
+      setSelectedCharges((existingInvoice.billable_charges ?? []).map((c) => c.id));
+    } else if (!isEdit && me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1) {
+      setWarehouseId(me.assigned_warehouses[0]!.id);
+    }
+  }, [existingInvoice, isEdit, me]);
 
   const { data: whData } = useWarehousesLookup(true);
   const { data: billCustomers } = useQuery({
     queryKey: ['bill-customers'],
     queryFn: () => api.get<{ items: BillCustomer[] }>('/bill/customers'),
+    staleTime: 10 * 60_000,
+    gcTime: 30 * 60_000,
   });
 
   const eligibleEnabled = !!billCustomerId && !!warehouseId;
@@ -200,6 +268,20 @@ export function InvoiceComposePage() {
         page_size: 200,
       }),
   });
+  const { data: eligibleCharges } = useQuery({
+    queryKey: ['eligible-charges', billCustomerId, warehouseId, dateFrom, dateTo, isEdit, invoiceId],
+    enabled: eligibleEnabled,
+    queryFn: () =>
+      api.get<ListResponse<BillableChargeRow>>('/billable-charges', {
+        bill_customer_id: billCustomerId,
+        warehouse_id: warehouseId,
+        date_from: dateFrom,
+        date_to: dateTo,
+        unbilled_only: 'true',
+        include_invoice_id: isEdit && invoiceId ? invoiceId : undefined,
+        page_size: 200,
+      }),
+  });
 
   React.useEffect(() => {
     if (isEdit) return;
@@ -209,11 +291,17 @@ export function InvoiceComposePage() {
     if (isEdit) return;
     setSelectedTrucking((eligibleTrucking?.items ?? []).map((t) => t.id));
   }, [eligibleTrucking, isEdit]);
+  React.useEffect(() => {
+    if (isEdit) return;
+    setSelectedCharges((eligibleCharges?.items ?? []).map((c) => c.id));
+  }, [eligibleCharges, isEdit]);
+
+  const totalSelected = selectedProjects.length + selectedTrucking.length + selectedCharges.length;
 
   const onSave = async () => {
     if (!billCustomerId || !warehouseId) return;
-    if (selectedProjects.length + selectedTrucking.length === 0) {
-      message.error('Select at least one project or trucking row.');
+    if (totalSelected === 0) {
+      message.error('Select at least one project, trucking row, or billable charge.');
       return;
     }
     try {
@@ -225,7 +313,7 @@ export function InvoiceComposePage() {
           description: description || null,
           project_ids: selectedProjects,
           trucking_ids: selectedTrucking,
-          billable_charge_ids: [],
+          billable_charge_ids: selectedCharges,
         });
         message.success('Invoice updated.');
         navigate(`/invoices/view/${invoiceId}`);
@@ -241,6 +329,7 @@ export function InvoiceComposePage() {
         description,
         project_ids: selectedProjects,
         trucking_ids: selectedTrucking,
+        billable_charge_ids: selectedCharges,
       });
       message.success('Local invoice composed.');
       navigate(`/invoices/view/${created.id}`);
@@ -253,18 +342,24 @@ export function InvoiceComposePage() {
     return <Card loading title="Edit Local Invoice" />;
   }
 
-  if (
+  const blockedFromEdit =
     isEdit &&
     existingInvoice &&
-    existingInvoice.push_status !== 'none' &&
-    existingInvoice.push_status !== 'failed'
-  ) {
+    (existingInvoice.push_status === 'pending' ||
+      (existingInvoice.push_status === 'pushed' && !hasPermission('billing.lock.override')));
+
+  if (blockedFromEdit) {
     return (
       <Card title="Edit Local Invoice">
         <Alert
           type="warning"
           showIcon
-          message="Only unpushed invoices can be edited. Open the view page or use lock override workflows for pushed invoices."
+          className="whrep-mb-16"
+          message={
+            existingInvoice.push_status === 'pending'
+              ? 'This invoice push is pending reconciliation and cannot be edited until reconciled.'
+              : 'Pushed invoices are locked. billing.lock.override is required to edit.'
+          }
         />
         <Link to={`/invoices/view/${invoiceId}`}>Back to invoice</Link>
       </Card>
@@ -274,6 +369,14 @@ export function InvoiceComposePage() {
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <Card title={isEdit ? 'Edit Local Invoice' : 'Compose Local Invoice'}>
+        {isEdit && existingInvoice?.push_status === 'pushed' && (
+          <Alert
+            type="warning"
+            showIcon
+            className="whrep-mb-16"
+            message="Editing a pushed invoice using billing.lock.override updates local records only (not synced to Bill.com)."
+          />
+        )}
         <Space wrap className="whrep-mb-16">
           <Select
             placeholder="Select Bill.com Customer"
@@ -288,7 +391,7 @@ export function InvoiceComposePage() {
           <Select
             placeholder="Select Warehouse"
             style={{ width: 200 }}
-            disabled={isEdit}
+            disabled={isEdit || (me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1)}
             value={warehouseId}
             onChange={setWarehouseId}
             options={(whData?.items ?? []).map((w) => ({ label: w.name, value: w.id }))}
@@ -302,15 +405,12 @@ export function InvoiceComposePage() {
             style={{ width: 260 }}
           />
         </Space>
-        <Button
-          type="primary"
-          disabled={selectedProjects.length + selectedTrucking.length === 0}
-          onClick={onSave}
-        >
-          {isEdit ? 'Save Changes' : 'Save Local Invoice'} ({selectedProjects.length + selectedTrucking.length}{' '}
-          selected)
-        </Button>
-        {isEdit && <Link to={`/invoices/view/${invoiceId}`}>Cancel</Link>}
+        <Space>
+          <Button type="primary" disabled={totalSelected === 0} onClick={onSave}>
+            {isEdit ? 'Save Changes' : 'Save Local Invoice'} ({totalSelected} selected)
+          </Button>
+          {isEdit && <Link to={`/invoices/view/${invoiceId}`}>Cancel</Link>}
+        </Space>
       </Card>
       <Card title="Eligible Unbilled Projects">
         <Table
@@ -344,6 +444,24 @@ export function InvoiceComposePage() {
           ]}
         />
       </Card>
+      <Card title="Eligible Unbilled WMS Billable Charges">
+        <Table
+          rowKey="id"
+          pagination={false}
+          rowSelection={{
+            selectedRowKeys: selectedCharges,
+            onChange: (keys) => setSelectedCharges(keys as number[]),
+          }}
+          dataSource={eligibleCharges?.items ?? []}
+          columns={[
+            { title: 'ID', dataIndex: 'id' },
+            { title: 'Code', dataIndex: 'billing_code' },
+            { title: 'Description', dataIndex: 'description' },
+            { title: 'Qty', dataIndex: 'quantity' },
+            { title: 'Total', dataIndex: 'total', render: formatCurrency },
+          ]}
+        />
+      </Card>
     </Space>
   );
 }
@@ -354,6 +472,9 @@ export function InvoiceViewPage() {
   const { hasPermission } = useAuth();
   const [pushOpen, setPushOpen] = useState(false);
   const [selectedDraft, setSelectedDraft] = useState<string>('');
+  const [pushKey, setPushKey] = useState<string>('');
+  const [reconcileResult, setReconcileResult] = useState<BillDraft | null>(null);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ['invoice', id],
@@ -367,6 +488,18 @@ export function InvoiceViewPage() {
     queryFn: () => api.get<{ items: BillDraft[] }>('/bill/invoices', { customer_id: data!.bill_customer_id }),
   });
 
+  const canEditInvoice =
+    hasPermission('invoices.manage') &&
+    data &&
+    data.push_status !== 'pending' &&
+    (data.push_status !== 'pushed' || hasPermission('billing.lock.override'));
+
+  const canReconcile =
+    canPush &&
+    data &&
+    (data.push_status === 'pending' || data.push_status === 'failed') &&
+    Boolean(data.push_target_bill_invoice_id);
+
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <Card
@@ -374,15 +507,35 @@ export function InvoiceViewPage() {
         loading={isLoading}
         extra={
           <Space>
-            {hasPermission('invoices.manage') &&
-              data &&
-              (data.push_status === 'none' || data.push_status === 'failed') && (
-                <Link to={`/invoices/edit/${id}`}>
-                  <Button>Edit</Button>
-                </Link>
-              )}
+            {canEditInvoice && (
+              <Link to={`/invoices/edit/${id}`}>
+                <Button>Edit</Button>
+              </Link>
+            )}
+            {canReconcile && (
+              <Button
+                onClick={async () => {
+                  try {
+                    const res = await api.post<{ draft: BillDraft }>(`/invoices/${id}/reconcile-push`, {});
+                    setReconcileResult(res.draft);
+                    setReconcileOpen(true);
+                  } catch (err) {
+                    message.error(err instanceof Error ? err.message : 'Failed to inspect Bill.com draft.');
+                  }
+                }}
+              >
+                Reconcile Push
+              </Button>
+            )}
             {canPush && data && (data.push_status === 'none' || data.push_status === 'failed') && (
-              <Button type="primary" onClick={() => setPushOpen(true)}>
+              <Button
+                type="primary"
+                onClick={() => {
+                  setPushKey(`inv-${id}-${crypto.randomUUID()}`);
+                  setSelectedDraft('');
+                  setPushOpen(true);
+                }}
+              >
                 Push to Bill.com
               </Button>
             )}
@@ -429,7 +582,21 @@ export function InvoiceViewPage() {
           columns={[
             { title: 'ID', dataIndex: 'id' },
             { title: 'Description', dataIndex: 'description' },
-            { title: 'Price Billed', dataIndex: 'priceBilled', render: formatCurrency },
+            { title: 'Price Billed', dataIndex: 'price_billed', render: formatCurrency },
+          ]}
+        />
+      </Card>
+
+      <Card title="Linked Billable Charges">
+        <Table
+          rowKey="id"
+          pagination={false}
+          dataSource={data?.billable_charges ?? []}
+          columns={[
+            { title: 'ID', dataIndex: 'id' },
+            { title: 'Description', dataIndex: 'description' },
+            { title: 'Qty', dataIndex: 'quantity' },
+            { title: 'Total', dataIndex: 'total', render: formatCurrency },
           ]}
         />
       </Card>
@@ -443,7 +610,7 @@ export function InvoiceViewPage() {
           try {
             await api.post(`/invoices/${id}/push-to-bill`, {
               bill_draft_invoice_id: selectedDraft,
-              idempotency_key: `inv-${id}-${selectedDraft}-${Date.now()}`,
+              idempotency_key: pushKey || `inv-${id}-${selectedDraft}`,
             });
             message.success('Invoice pushed to Bill.com draft.');
             setPushOpen(false);
@@ -457,12 +624,65 @@ export function InvoiceViewPage() {
           placeholder="Choose a Bill.com draft invoice"
           style={{ width: '100%' }}
           value={selectedDraft || undefined}
-          onChange={setSelectedDraft}
+          onChange={(v) => {
+            setSelectedDraft(v);
+            setPushKey(`inv-${id}-${v}-${crypto.randomUUID()}`);
+          }}
           options={(drafts?.items ?? []).map((d) => ({
             label: `${d.invoiceNumber} (Date: ${d.invoiceDate}, Due: ${d.dueDate})`,
             value: d.id,
           }))}
         />
+      </Modal>
+
+      <Modal
+        title="Reconcile Pending / Failed Bill.com Push"
+        open={reconcileOpen}
+        onCancel={() => setReconcileOpen(false)}
+        footer={
+          <Space>
+            <Button onClick={() => setReconcileOpen(false)}>Close</Button>
+            <Button
+              danger
+              onClick={async () => {
+                try {
+                  await api.post(`/invoices/${id}/reconcile-push`, { confirm_applied: false });
+                  message.success('Push status reset to unpushed.');
+                  setReconcileOpen(false);
+                  qc.invalidateQueries({ queryKey: ['invoice', id] });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Reset failed.');
+                }
+              }}
+            >
+              Lines Not Applied — Reset
+            </Button>
+            <Button
+              type="primary"
+              onClick={async () => {
+                try {
+                  await api.post(`/invoices/${id}/reconcile-push`, { confirm_applied: true });
+                  message.success('Push confirmed as applied.');
+                  setReconcileOpen(false);
+                  qc.invalidateQueries({ queryKey: ['invoice', id] });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Confirmation failed.');
+                }
+              }}
+            >
+              Confirm Applied in Bill.com
+            </Button>
+          </Space>
+        }
+      >
+        {reconcileResult ? (
+          <Descriptions bordered column={1} size="small">
+            <Descriptions.Item label="Bill.com Draft ID">{reconcileResult.id}</Descriptions.Item>
+            <Descriptions.Item label="Invoice Number">{reconcileResult.invoiceNumber}</Descriptions.Item>
+            <Descriptions.Item label="Invoice Date">{reconcileResult.invoiceDate}</Descriptions.Item>
+            <Descriptions.Item label="Due Date">{reconcileResult.dueDate}</Descriptions.Item>
+          </Descriptions>
+        ) : null}
       </Modal>
     </Space>
   );

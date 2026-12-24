@@ -18,7 +18,7 @@ import { runWmsEventConsumerLoop } from './jobs/wms-stream-consumer.js';
 async function main() {
   const config = loadWorkerConfig();
   const logger = pino({ level: config.NODE_ENV === 'production' ? 'info' : 'debug' });
-  const { db, pool } = createDb(config.DATABASE_URL);
+  const { db, pool } = createDb(config.DATABASE_URL, { poolMax: config.DATABASE_POOL_MAX });
 
   const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   const streamRedis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
@@ -79,37 +79,34 @@ async function main() {
         const result = await runOrphanPodCleanupJob(db, config);
         logger.info(result, 'Orphan POD cleanup finished');
       } else if (job.name === 'async_export_inbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportInbounds(db, jobRunId, filters, filename, config);
+          await runAsyncExportInbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_outbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportOutbounds(db, jobRunId, filters, filename, config);
+          await runAsyncExportOutbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_extensiv') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportExtensiv(db, jobRunId, filters, filename, config);
+          await runAsyncExportExtensiv(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
@@ -136,7 +133,12 @@ async function main() {
 
   // Start high-throughput WMS event stream consumer loop
   const abortController = new AbortController();
-  const stream = new RedisEventStreamAdapter(streamRedis, config.EVENT_STREAM_KEY);
+  const stream = new RedisEventStreamAdapter(
+    streamRedis,
+    config.EVENT_STREAM_KEY,
+    1_000_000,
+    config.EVENT_STREAM_GROUP,
+  );
   const consumerPromise = runWmsEventConsumerLoop({
     db,
     stream,
@@ -149,7 +151,26 @@ async function main() {
 
   logger.info('WHREP worker started (BullMQ scheduler + WMS event stream consumer).');
 
+  const metricsInterval = setInterval(() => {
+    void (async () => {
+      try {
+        const counts = await backupQueue.getJobCounts(
+          'waiting',
+          'active',
+          'delayed',
+          'failed',
+          'completed',
+        );
+        logger.info({ queue: counts }, 'worker queue snapshot');
+      } catch (err) {
+        logger.warn({ err }, 'worker metrics snapshot failed');
+      }
+    })();
+  }, 60_000);
+  metricsInterval.unref();
+
   const shutdown = async () => {
+    clearInterval(metricsInterval);
     abortController.abort();
     await Promise.allSettled([worker.close(), backupQueue.close(), consumerPromise]);
     await bullConnection.quit().catch(() => undefined);

@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
 import type { AppConfig } from '../config.js';
 
 export interface EmailMessage {
@@ -42,7 +42,7 @@ export class MailgunEmailSender implements EmailSender {
 }
 
 export class SmtpEmailSender implements EmailSender {
-  private readonly transporter: nodemailer.Transporter;
+  private readonly transporter: Transporter;
 
   constructor(private readonly config: AppConfig) {
     this.transporter = nodemailer.createTransport({

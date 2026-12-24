@@ -23,7 +23,7 @@
     "@whrep/db": "workspace:*",
     "@whrep/events": "workspace:*",
     "argon2": "^0.41.1",
-    "bullmq": "^5.45.1",
+    "bullmq": "^6.9.0",
     "drizzle-orm": "^0.41.0",
     "fastify": "^5.2.2",
     "google-auth-library": "^9.15.1",

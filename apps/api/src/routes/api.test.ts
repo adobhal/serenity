@@ -237,6 +237,7 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('Warehouse Republic Operations Platform API');
     expect(Object.keys(doc.paths).length).toBeGreaterThan(20);
+    expect(Object.keys(doc.components?.schemas ?? {}).length).toBeGreaterThan(5);
   });
 
   it('returns 401 when unauthenticated on protected routes', async () => {

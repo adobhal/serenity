@@ -60,6 +60,7 @@ describe('export-scope security helpers', () => {
       date_from: '2026-01-01',
     });
     expect(scoped.allowed_warehouse_ids).toBeUndefined();
+    expect(scoped.export_unrestricted).toBe(true);
     expect(scoped.date_from).toBe('2026-01-01');
   });
 

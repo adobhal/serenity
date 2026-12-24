@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { DEFAULT_BUSINESS_TIMEZONE } from '@whrep/contracts';
+import { assertProductionRedisUrl } from './lib/redis-production.js';
 
 const workerEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
   APP_TIMEZONE: z.string().default(DEFAULT_BUSINESS_TIMEZONE),
 
   DATABASE_URL: z.string().default('postgres://whrep:whrep@localhost:5432/whrep'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   REDIS_URL: z.string().default('redis://localhost:6379'),
 
   S3_ENDPOINT: z.string().optional(),
@@ -56,6 +58,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     if (missing.length > 0) {
       throw new Error(`Missing or insecure production worker config: ${missing.join(', ')}`);
     }
+    assertProductionRedisUrl(parsed.REDIS_URL);
   }
   return parsed;
 }

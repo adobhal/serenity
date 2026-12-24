@@ -17,10 +17,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function exportSpec() {
   const config = loadConfig({ ...process.env, NODE_ENV: 'test' });
-  const { db, pool } = createDb(config.DATABASE_URL);
+  const { db, pool, readDb, readPool } = createDb(config.DATABASE_URL, {
+    poolMax: config.DATABASE_POOL_MAX,
+    readUrl: config.DATABASE_READ_URL,
+    readPoolMax: config.DATABASE_READ_POOL_MAX,
+  });
   const app = await buildApp({
     config,
     db,
+    readDb,
     pool,
     redis: null,
     sessionStore: new InMemorySessionStore(),
@@ -39,6 +44,7 @@ async function exportSpec() {
   await fs.writeFile(outPath, JSON.stringify(spec, null, 2), 'utf8');
   await app.close();
   await pool.end();
+  await readPool?.end();
   console.log(`[openapi:export] Wrote ${outPath}`);
 }
 

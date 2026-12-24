@@ -36,6 +36,12 @@ export class DefaultGoogleTokenVerifier implements GoogleTokenVerifier {
     if (!email.endsWith(`@${allowedDomain}`)) {
       throw Errors.forbidden(`Google sign-in is restricted to @${allowedDomain} accounts.`);
     }
+    const hostedDomain = payload.hd?.toLowerCase();
+    if (!hostedDomain || hostedDomain !== allowedDomain) {
+      throw Errors.forbidden(
+        `Google sign-in requires a Google Workspace account hosted on ${allowedDomain}.`,
+      );
+    }
     return {
       email,
       emailVerified: true,

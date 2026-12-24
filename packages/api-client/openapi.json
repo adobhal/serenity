@@ -5,14 +5,443 @@
     "version": "1.0.0"
   },
   "components": {
-    "schemas": {}
+    "schemas": {
+      "def-0": {
+        "$ref": "#/components/schemas/def-0-ApiError"
+      },
+      "def-0-ApiError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {}
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "def-1": {
+        "$ref": "#/components/schemas/def-1-PaginationQuery"
+      },
+      "def-1-PaginationQuery": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+          },
+          "sort_by": {
+            "type": "string"
+          },
+          "sort_dir": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      },
+      "def-2": {
+        "$ref": "#/components/schemas/def-2-PaginationMeta"
+      },
+      "def-2-PaginationMeta": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total_items": {
+            "type": "integer"
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "page_size",
+          "total_items",
+          "total_pages"
+        ],
+        "additionalProperties": false
+      },
+      "def-3": {
+        "$ref": "#/components/schemas/def-3-LoginRequest"
+      },
+      "def-3-LoginRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1
+          },
+          "app_surface": {
+            "type": "string",
+            "enum": [
+              "staff",
+              "portal"
+            ]
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "def-4": {
+        "$ref": "#/components/schemas/def-4-LoginSuccess"
+      },
+      "def-4-LoginSuccess": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "csrf_token": {
+            "type": "string"
+          },
+          "user_type": {
+            "type": "string",
+            "enum": [
+              "staff",
+              "customer"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "csrf_token",
+          "user_type"
+        ],
+        "additionalProperties": false
+      },
+      "def-5": {
+        "$ref": "#/components/schemas/def-5-GoogleLoginRequest"
+      },
+      "def-5-GoogleLoginRequest": {
+        "type": "object",
+        "properties": {
+          "id_token": {
+            "type": "string",
+            "minLength": 10
+          }
+        },
+        "required": [
+          "id_token"
+        ],
+        "additionalProperties": false
+      },
+      "def-6": {
+        "$ref": "#/components/schemas/def-6-AuthMeResponse"
+      },
+      "def-6-AuthMeResponse": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "first_name": {
+                "type": "string"
+              },
+              "last_name": {
+                "type": "string"
+              },
+              "full_name": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string",
+                "format": "email"
+              },
+              "user_type": {
+                "type": "string",
+                "enum": [
+                  "staff",
+                  "customer"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "first_name",
+              "last_name",
+              "full_name",
+              "email",
+              "user_type"
+            ],
+            "additionalProperties": false
+          },
+          "profile": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warehouse_scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "restricted"
+            ]
+          },
+          "assigned_warehouses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "tenant": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "landing_path": {
+            "type": "string"
+          },
+          "csrf_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "user",
+          "profile",
+          "permissions",
+          "warehouse_scope",
+          "assigned_warehouses",
+          "tenant",
+          "landing_path",
+          "csrf_token"
+        ],
+        "additionalProperties": false
+      },
+      "def-7": {
+        "$ref": "#/components/schemas/def-7-CsrfResponse"
+      },
+      "def-7-CsrfResponse": {
+        "type": "object",
+        "properties": {
+          "csrf_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "csrf_token"
+        ],
+        "additionalProperties": false
+      },
+      "def-8": {
+        "$ref": "#/components/schemas/def-8-ForgotPasswordRequest"
+      },
+      "def-8-ForgotPasswordRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "additionalProperties": false
+      },
+      "def-9": {
+        "$ref": "#/components/schemas/def-9-ResetPasswordRequest"
+      },
+      "def-9-ResetPasswordRequest": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "token": {
+            "type": "string",
+            "minLength": 16
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "token",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "def-10": {
+        "$ref": "#/components/schemas/def-10-TokenPasswordConsumeRequest"
+      },
+      "def-10-TokenPasswordConsumeRequest": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 16
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "def-11": {
+        "$ref": "#/components/schemas/def-11-HealthLiveResponse"
+      },
+      "def-11-HealthLiveResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "def-12": {
+        "$ref": "#/components/schemas/def-12-HealthReadyResponse"
+      },
+      "def-12-HealthReadyResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "degraded"
+            ]
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "checks"
+        ],
+        "additionalProperties": false
+      }
+    }
   },
   "paths": {
     "/health/live": {
       "get": {
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-11"
+                }
+              }
+            }
           }
         }
       }
@@ -21,7 +450,24 @@
       "get": {
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-12"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-12"
+                }
+              }
+            }
           }
         }
       }
@@ -30,16 +476,70 @@
       "get": {
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-7"
+                }
+              }
+            }
           }
         }
       }
     },
     "/auth/login": {
       "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/def-3"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-4"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
           }
         }
       }
@@ -66,7 +566,24 @@
       "get": {
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-6"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
           }
         }
       }
@@ -1327,6 +1844,15 @@
             "required": true
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/billable-charges": {
+      "get": {
         "responses": {
           "200": {
             "description": "Default Response"

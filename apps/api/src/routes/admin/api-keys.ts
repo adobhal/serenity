@@ -5,6 +5,7 @@ import { apiKeys } from '@whrep/db';
 import type { AppContext } from '../../context.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
+import { parsePositiveIntId } from '../../lib/params.js';
 import { generateSecureToken, sha256Hex } from '../../lib/password.js';
 import { requireStaffPermissions } from '../../middleware/auth.js';
 
@@ -28,6 +29,9 @@ export async function registerAdminApiKeyRoutes(app: FastifyInstance, ctx: AppCo
   });
 
   app.post('/api-keys', { preHandler: requireStaffPermissions('api_keys.manage') }, async (request, reply) => {
+    if (!request.auth!.userId) {
+      throw Errors.forbidden('API keys must be created from an interactive staff session.');
+    }
     const body = createApiKeySchema.parse(request.body);
     const keyPermCheck = validateApiKeyPermissions(
       Array.from(request.auth!.permissions),
@@ -72,7 +76,7 @@ export async function registerAdminApiKeyRoutes(app: FastifyInstance, ctx: AppCo
   });
 
   app.delete('/api-keys/:id', { preHandler: requireStaffPermissions('api_keys.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'API key ID');
     const [existing] = await ctx.db.select().from(apiKeys).where(eq(apiKeys.id, id)).limit(1);
     if (!existing) throw Errors.notFound('API key not found.');
     await ctx.db.update(apiKeys).set({ revokedAt: new Date() }).where(eq(apiKeys.id, id));

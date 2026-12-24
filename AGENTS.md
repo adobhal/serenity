@@ -1,4 +1,4 @@
-# Agent guide (Cursor / automation)
+# Agent guide (automation)
 
 Instructions for AI coding agents working in this repository.
 

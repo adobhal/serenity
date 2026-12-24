@@ -10,16 +10,32 @@ export interface RateLimiter {
   consume(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult>;
 }
 
+const RATE_LIMIT_LUA = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+  ttl = tonumber(ARGV[1])
+end
+return { current, ttl }
+`;
+
 export class RedisRateLimiter implements RateLimiter {
   constructor(private readonly redis: Redis) {}
 
   async consume(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
     const redisKey = `whrep:rl:${key}`;
-    const count = await this.redis.incr(redisKey);
-    if (count === 1) {
-      await this.redis.expire(redisKey, windowSeconds);
-    }
-    const ttl = Math.max(1, await this.redis.ttl(redisKey));
+    const [rawCount, rawTtl] = (await this.redis.eval(
+      RATE_LIMIT_LUA,
+      1,
+      redisKey,
+      String(windowSeconds),
+    )) as [number, number];
+    const count = Number(rawCount);
+    const ttl = Math.max(1, Number(rawTtl));
     return {
       allowed: count <= maxRequests,
       remaining: Math.max(0, maxRequests - count),

@@ -21,12 +21,12 @@ For product scope, workflows, and handover detail, see [`specification.md`](./sp
 | API | **Fastify**, **Zod**, **OpenAPI 3.1** (`/api/v1`) |
 | Data | **PostgreSQL 16** (optional read replica), **Drizzle ORM**, explicit numbered SQL migrations (`0001`–`0004`) |
 | Sessions / cache / queues / streams | **Redis 7** (sessions, CSRF, BullMQ, Redis Streams) |
-| Background work | **BullMQ** worker (exports, nightly Dropbox CSV, WMS classifier, maintenance) |
-| Web | **React 19**, **Vite**, **React Router**, **TanStack Query**, **Ant Design** |
+| Background work | **BullMQ** 6 worker (exports, nightly Dropbox CSV, WMS classifier, maintenance) |
+| Web | **React 19**, **Vite** 8, **TypeScript** 6, **React Router**, **TanStack Query**, **Ant Design** 6 (`@vitejs/plugin-react` 6) |
 | Auth | Redis-backed sessions, `httpOnly` cookies, CSRF; **Argon2id** + legacy Django hash verify; optional **Google** staff SSO; scoped **API keys** for integrations |
 | Files | **S3-compatible** storage (MinIO locally, R2/S3 in prod) |
-| Tests | **Vitest** (unit + API route tests), **Playwright** (e2e) |
-| CI | **GitHub Actions** — typecheck, lint, OpenAPI drift check, build, test, e2e |
+| Tests | **Vitest** 3 (unit + API route tests), **Playwright** (e2e), **ESLint** 10 |
+| CI | **GitHub Actions** (`checkout` v7, `setup-node` v7, `pnpm/action-setup` v6) — typecheck, lint, OpenAPI drift check, build, test, e2e |
 
 ---
 

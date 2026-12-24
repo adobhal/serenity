@@ -4,6 +4,23 @@ All notable changes to the Serenity (Warehouse Republic operations) platform are
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is semantic when release tags are cut.
 
+## [1.3.0] — 2026-12-24
+
+### Changed
+
+- **Dependencies** (Dependabot PRs #1–#13, merged in batches with CI fixes):
+  - **CI**: `pnpm/action-setup` v6, `actions/setup-node` v7, `actions/checkout` v7.
+  - **Toolchain**: TypeScript 6, ESLint 10, Vite 8, `@vitejs/plugin-react` 6.
+  - **UI & apps**: Ant Design 6, `@ant-design/icons` 6.
+  - **Runtime libs**: BullMQ 6, nodemailer 10; patch/minor bumps for Drizzle, Argon2, `tsx`, `@types/pg`, `cron-parser`, and related lockfile entries.
+  - **Testing**: `@testing-library/jest-dom` 8.
+
+### Fixed
+
+- **nodemailer 10 typing** (`apps/api/src/lib/email.ts`): use `Transporter` type import instead of `nodemailer.Transporter` namespace.
+- **TypeScript 6 CSS imports**: `apps/customer-portal/src/vite-env.d.ts` and `tsconfig.json` include for Vite client types.
+- **`@whrep/ui` Vitest + plugin-react 6**: explicit `vite` 8 devDependency so Vitest config loads under Vite 8.
+
 ## [1.2.0] — 2026-12-24
 
 ### Added

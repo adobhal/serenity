@@ -69,20 +69,29 @@ function createConsumerMockDb() {
     },
     insert(table: unknown) {
       return {
-        values(val: Record<string, unknown>) {
+        values(val: Record<string, unknown> | Array<Record<string, unknown>>) {
+          const rows = Array.isArray(val) ? val : [val];
           return {
             onConflictDoNothing() {
               if (table === wmsEvents) {
-                insertedEvents.push(val);
+                insertedEvents.push(...rows);
                 return {
                   returning() {
-                    nextEventId += 1;
-                    return Promise.resolve([{ id: nextEventId }]);
+                    return Promise.resolve(
+                      rows.map((row) => {
+                        nextEventId += 1;
+                        return {
+                          id: nextEventId,
+                          wmsConnectionId: row.wmsConnectionId,
+                          externalEventId: row.externalEventId,
+                        };
+                      }),
+                    );
                   },
                 };
               }
               if (table === billableCharges) {
-                insertedCharges.push(val);
+                insertedCharges.push(...rows);
               }
               return Promise.resolve([]);
             },

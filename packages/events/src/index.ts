@@ -199,6 +199,12 @@ export interface ClassificationRuleInput {
   rateOverride: string | null;
 }
 
+export function sortClassificationRules(
+  rules: readonly ClassificationRuleInput[],
+): ClassificationRuleInput[] {
+  return [...rules].sort((a, b) => a.priority - b.priority || a.id - b.id);
+}
+
 export interface ClassificationMatch {
   ruleId: number;
   billingCategoryId: number;
@@ -218,7 +224,7 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
 
 /**
  * Pure declarative WMS event classifier used by batched stream workers.
- * Matches rules sorted by ascending priority (1 = highest).
+ * `rules` must be sorted by ascending priority (1 = highest), then id.
  */
 export function classifyWmsEvent(
   event: {
@@ -231,8 +237,7 @@ export function classifyWmsEvent(
   },
   rules: readonly ClassificationRuleInput[],
 ): ClassificationMatch | null {
-  const sorted = [...rules].sort((a, b) => a.priority - b.priority || a.id - b.id);
-  for (const rule of sorted) {
+  for (const rule of rules) {
     if (rule.wmsConnectionId !== null && rule.wmsConnectionId !== event.wmsConnectionId) continue;
     if (rule.eventType !== '*' && rule.eventType !== event.eventType) continue;
     if (rule.warehouseId !== null && rule.warehouseId !== event.warehouseId) continue;

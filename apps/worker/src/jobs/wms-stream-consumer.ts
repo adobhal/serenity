@@ -10,9 +10,13 @@ import {
 } from '@whrep/db';
 import {
   classifyWmsEvent,
+  sortClassificationRules,
+  type ClassificationMatch,
   type EventStreamAdapter,
   type StreamEventMessage,
 } from '@whrep/events';
+
+const EVENT_INSERT_CHUNK = 75;
 
 /**
  * High-throughput batched WMS event-stream consumer (Section 7.15).
@@ -70,10 +74,24 @@ export async function processWmsEventBatch(
     quantityField: r.quantityField,
     rateOverride: r.rateOverride,
   }));
+  const sortedRules = sortClassificationRules(ruleInputs);
+
+  type InsertableEvent = typeof wmsEvents.$inferInsert;
+  const planned: InsertableEvent[] = [];
+  const chargePlans: Array<{
+    dedupeKey: string;
+    match: ClassificationMatch;
+    warehouseId: number;
+    customer: { id: number; name: string; billCustomerId: string };
+    occurredAt: Date;
+    wmsConnectionId: number;
+    eventType: string;
+    externalEventId: string;
+  }> = [];
+  const deadLetters: InsertableEvent[] = [];
 
   let classified = 0;
   let unclassified = 0;
-  let deadLetter = 0;
 
   for (const msg of messages) {
     const env = msg.envelope;
@@ -84,6 +102,7 @@ export async function processWmsEventBatch(
     const cust = env.customer_external_id
       ? custByExternal.get(env.customer_external_id) ?? null
       : null;
+    const dedupeKey = `${msg.wmsConnectionId}:${env.external_event_id}`;
 
     try {
       const match = classifyWmsEvent(
@@ -95,81 +114,112 @@ export async function processWmsEventBatch(
           quantity: env.quantity,
           payload: env.payload,
         },
-        ruleInputs,
+        sortedRules,
       );
 
       const status = match ? 'classified' : 'unclassified';
-      const inserted = await db
-        .insert(wmsEvents)
-        .values({
-          wmsConnectionId: msg.wmsConnectionId,
-          externalEventId: env.external_event_id,
-          eventType: env.event_type,
-          warehouseId,
-          customerId: cust?.id ?? null,
-          warehouseExternalId: env.warehouse_external_id ?? null,
-          customerExternalId: env.customer_external_id ?? null,
-          occurredAt,
-          receivedAt: new Date(msg.receivedAt),
-          schemaVersion: env.schema_version,
-          payload: env.payload,
-          processingStatus: status,
-          billingCategoryId: match?.billingCategoryId ?? null,
-          billingCodeId: match?.billingCodeId ?? null,
-          matchedRuleId: match?.ruleId ?? null,
-          processedAt: new Date(),
-        })
-        .onConflictDoNothing()
-        .returning({ id: wmsEvents.id });
-
-      if (match && inserted[0] && warehouseId && cust?.billCustomerId) {
-        const bCode = codeById.get(match.billingCodeId);
-        const unitPrice = Number(match.rateOverride ?? bCode?.defaultRate ?? 0);
-        const total = (match.quantity * unitPrice).toFixed(2);
-        await db
-          .insert(billableCharges)
-          .values({
-            sourceEventId: inserted[0].id,
-            sourceEventOccurredAt: occurredAt,
-            wmsConnectionId: msg.wmsConnectionId,
-            billingCategoryId: match.billingCategoryId,
-            billingCodeId: match.billingCodeId,
-            warehouseId,
-            customerId: cust.id,
-            billCustomerId: cust.billCustomerId,
-            billCustomerName: cust.name,
-            description: `${bCode?.name ?? env.event_type} (${env.external_event_id})`,
-            quantity: match.quantity.toFixed(3),
-            unitPrice: unitPrice.toFixed(2),
-            total,
-            occurredAt,
-          })
-          .onConflictDoNothing();
-      }
-
       if (match) classified += 1;
       else unclassified += 1;
-    } catch (err) {
-      deadLetter += 1;
-      await db
-        .insert(wmsEvents)
-        .values({
-          wmsConnectionId: msg.wmsConnectionId,
-          externalEventId: env.external_event_id,
-          eventType: env.event_type,
+
+      planned.push({
+        wmsConnectionId: msg.wmsConnectionId,
+        externalEventId: env.external_event_id,
+        eventType: env.event_type,
+        warehouseId,
+        customerId: cust?.id ?? null,
+        warehouseExternalId: env.warehouse_external_id ?? null,
+        customerExternalId: env.customer_external_id ?? null,
+        occurredAt,
+        receivedAt: new Date(msg.receivedAt),
+        schemaVersion: env.schema_version,
+        payload: env.payload,
+        processingStatus: status,
+        billingCategoryId: match?.billingCategoryId ?? null,
+        billingCodeId: match?.billingCodeId ?? null,
+        matchedRuleId: match?.ruleId ?? null,
+        processedAt: new Date(),
+      });
+
+      if (match && warehouseId && cust?.billCustomerId) {
+        chargePlans.push({
+          dedupeKey,
+          match,
           warehouseId,
-          customerId: cust?.id ?? null,
-          warehouseExternalId: env.warehouse_external_id ?? null,
-          customerExternalId: env.customer_external_id ?? null,
+          customer: { id: cust.id, name: cust.name, billCustomerId: cust.billCustomerId },
           occurredAt,
-          receivedAt: new Date(msg.receivedAt),
-          schemaVersion: env.schema_version,
-          payload: env.payload,
-          processingStatus: 'dead_letter',
-          errorMessage: err instanceof Error ? err.message : String(err),
-          processedAt: new Date(),
-        })
-        .onConflictDoNothing();
+          wmsConnectionId: msg.wmsConnectionId,
+          eventType: env.event_type,
+          externalEventId: env.external_event_id,
+        });
+      }
+    } catch (err) {
+      deadLetters.push({
+        wmsConnectionId: msg.wmsConnectionId,
+        externalEventId: env.external_event_id,
+        eventType: env.event_type,
+        warehouseId,
+        customerId: cust?.id ?? null,
+        warehouseExternalId: env.warehouse_external_id ?? null,
+        customerExternalId: env.customer_external_id ?? null,
+        occurredAt,
+        receivedAt: new Date(msg.receivedAt),
+        schemaVersion: env.schema_version,
+        payload: env.payload,
+        processingStatus: 'dead_letter',
+        errorMessage: err instanceof Error ? err.message : String(err),
+        processedAt: new Date(),
+      });
+    }
+  }
+
+  const insertedIdByKey = new Map<string, number>();
+
+  const insertChunks = [...planned, ...deadLetters];
+  for (let i = 0; i < insertChunks.length; i += EVENT_INSERT_CHUNK) {
+    const chunk = insertChunks.slice(i, i + EVENT_INSERT_CHUNK);
+    const inserted = await db
+      .insert(wmsEvents)
+      .values(chunk)
+      .onConflictDoNothing()
+      .returning({
+        id: wmsEvents.id,
+        wmsConnectionId: wmsEvents.wmsConnectionId,
+        externalEventId: wmsEvents.externalEventId,
+      });
+    for (const row of inserted) {
+      insertedIdByKey.set(`${row.wmsConnectionId}:${row.externalEventId}`, row.id);
+    }
+  }
+
+  const chargeValues: (typeof billableCharges.$inferInsert)[] = [];
+  for (const plan of chargePlans) {
+    const sourceEventId = insertedIdByKey.get(plan.dedupeKey);
+    if (!sourceEventId) continue;
+    const bCode = codeById.get(plan.match.billingCodeId);
+    const unitPrice = Number(plan.match.rateOverride ?? bCode?.defaultRate ?? 0);
+    const total = (plan.match.quantity * unitPrice).toFixed(2);
+    chargeValues.push({
+      sourceEventId,
+      sourceEventOccurredAt: plan.occurredAt,
+      wmsConnectionId: plan.wmsConnectionId,
+      billingCategoryId: plan.match.billingCategoryId,
+      billingCodeId: plan.match.billingCodeId,
+      warehouseId: plan.warehouseId,
+      customerId: plan.customer.id,
+      billCustomerId: plan.customer.billCustomerId,
+      billCustomerName: plan.customer.name,
+      description: `${bCode?.name ?? plan.eventType} (${plan.externalEventId})`,
+      quantity: plan.match.quantity.toFixed(3),
+      unitPrice: unitPrice.toFixed(2),
+      total,
+      occurredAt: plan.occurredAt,
+    });
+  }
+
+  for (let i = 0; i < chargeValues.length; i += EVENT_INSERT_CHUNK) {
+    const slice = chargeValues.slice(i, i + EVENT_INSERT_CHUNK);
+    if (slice.length > 0) {
+      await db.insert(billableCharges).values(slice).onConflictDoNothing();
     }
   }
 
@@ -177,7 +227,7 @@ export async function processWmsEventBatch(
     processed: messages.length,
     classified,
     unclassified,
-    deadLetter,
+    deadLetter: deadLetters.length,
   };
 }
 

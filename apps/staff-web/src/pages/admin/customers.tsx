@@ -88,6 +88,7 @@ export function CustomerFormPage({ mode }: { mode: 'create' | 'edit' }) {
     queryKey: ['bill-customers'],
     enabled: hasPermission('bill.catalog.read'),
     queryFn: () => api.get<{ items: Array<{ id: string; name: string }> }>('/bill/customers'),
+    staleTime: 10 * 60_000,
   });
   const { data: existing, isLoading } = useQuery({
     queryKey: ['customer', id],

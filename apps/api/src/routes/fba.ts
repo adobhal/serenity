@@ -16,6 +16,7 @@ import {
   warehouses,
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
+import { shouldForceAsyncExport, SYNC_EXPORT_MAX_ROWS } from '../lib/export-async-policy.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
 import {
@@ -142,6 +143,22 @@ export async function registerFbaRoutes(app: FastifyInstance, ctx: AppContext): 
       }
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      if (shouldForceAsyncExport(raw.date_from, raw.date_to, undefined)) {
+        throw Errors.conflict(
+          'SKU report date range is too large for synchronous download. Narrow the date filter or export in smaller ranges.',
+        );
+      }
+      const [{ total } = { total: 0 }] = await ctx.db
+        .select({ total: count() })
+        .from(fbaRemovals)
+        .innerJoin(fbaRemovalSkus, eq(fbaRemovalSkus.removalId, fbaRemovals.id))
+        .where(whereClause);
+      if (total > SYNC_EXPORT_MAX_ROWS) {
+        throw Errors.conflict(
+          `SKU report matches ${total} rows (limit ${SYNC_EXPORT_MAX_ROWS}). Narrow filters and retry.`,
+        );
+      }
+
       const rows = await ctx.db
         .select({
           customerName: customers.name,

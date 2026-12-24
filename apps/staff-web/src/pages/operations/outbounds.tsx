@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
 import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { runSyncOrQueueExport } from '../../lib/async-export.js';
 
 // ======================== OUTBOUNDS ========================
 interface OutboundRow {
@@ -63,10 +64,16 @@ export function OutboundsListPage() {
           {hasPermission('outbounds.export') && (
             <Button
               onClick={() =>
-                api.download('/outbounds/export', {
-                  query: { status: status === 'All' ? undefined : status, warehouse_id: warehouseId, q },
-                  fallbackFilename: 'outbounds.csv',
-                })
+                runSyncOrQueueExport(
+                  'outbounds',
+                  {
+                    status: status === 'All' ? undefined : status,
+                    warehouse_id: warehouseId || undefined,
+                    q: q || undefined,
+                  },
+                  '/outbounds/export',
+                  'outbounds.csv',
+                )
               }
             >
               Export CSV

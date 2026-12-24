@@ -16,13 +16,8 @@
     "@whrep/contracts": "workspace:*",
     "@whrep/db": "workspace:*",
     "@whrep/events": "workspace:*",
-<<<<<<< HEAD
     "bullmq": "^6.9.0",
-    "drizzle-orm": "^0.41.0",
-=======
-    "bullmq": "^5.45.1",
     "drizzle-orm": "^0.45.4",
->>>>>>> origin/main
     "ioredis": "^5.6.0",
     "pino": "^9.6.0",
     "zod": "^3.24.2"

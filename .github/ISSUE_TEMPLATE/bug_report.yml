@@ -1,0 +1,73 @@
+name: Bug report
+description: Something is broken or behaves incorrectly
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For **security** issues, see [SECURITY.md](https://github.com/adobhal/serenity/blob/main/SECURITY.md) — do not file publicly.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - Staff web (admin)
+        - Customer portal
+        - API
+        - Worker / background jobs
+        - Database / migrations
+        - CI / tooling
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: Branch, commit SHA, or tag if known
+      placeholder: main @ abc1234
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / screenshots
+      description: Redact customer names, emails, and tokens
+
+  - type: dropdown
+    id: env
+    attributes:
+      label: Environment
+      options:
+        - Local (Docker Compose)
+        - Staging
+        - Production
+      default: 0
+    validations:
+      required: true

@@ -1,0 +1,14 @@
+FROM node:24-alpine AS build
+ARG APP_NAME=staff-web
+RUN corepack enable && corepack prepare pnpm@10.15.0 --activate
+WORKDIR /app
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* turbo.json tsconfig.base.json ./
+COPY packages ./packages
+COPY apps/${APP_NAME} ./apps/${APP_NAME}
+RUN pnpm install --frozen-lockfile || pnpm install
+RUN pnpm --filter @whrep/${APP_NAME}... build
+
+FROM nginx:1.27-alpine AS runtime
+ARG APP_NAME=staff-web
+COPY --from=build /app/apps/${APP_NAME}/dist /usr/share/nginx/html
+EXPOSE 80

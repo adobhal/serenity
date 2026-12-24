@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: whrep
+          POSTGRES_PASSWORD: whrep
+          POSTGRES_DB: whrep_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U whrep -d whrep_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm openapi:check
+        env:
+          DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
+      - run: pnpm build
+      - run: pnpm test
+        env:
+          DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
+          REDIS_URL: redis://localhost:6379
+          SESSION_SECRET: ci-test-session-secret-min-32-characters
+          CSRF_SECRET: ci-test-csrf-secret-min-32-characters
+      - name: Prepare database for Playwright (migrate + seed)
+        run: |
+          pnpm db:migrate
+          pnpm db:seed
+        env:
+          DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
+          SEED_ADMIN_EMAIL: admin@warehouserepublic.com
+          SEED_ADMIN_PASSWORD: ChangeMeAdmin#2026
+      - run: pnpm e2e:install
+      - run: pnpm e2e
+        env:
+          CI: true
+          DATABASE_URL: postgres://whrep:whrep@localhost:5432/whrep_test
+          REDIS_URL: redis://localhost:6379
+          SESSION_SECRET: ci-test-session-secret-min-32-characters
+          CSRF_SECRET: ci-test-csrf-secret-min-32-characters
+          SEED_ADMIN_EMAIL: admin@warehouserepublic.com
+          SEED_ADMIN_PASSWORD: ChangeMeAdmin#2026

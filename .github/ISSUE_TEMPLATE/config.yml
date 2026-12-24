@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/adobhal/serenity/blob/main/SECURITY.md
+    about: Report security issues privately — do not use public issues.
+  - name: Product specification
+    url: https://github.com/adobhal/serenity/blob/main/specification.md
+    about: Authoritative workflow and requirements reference.

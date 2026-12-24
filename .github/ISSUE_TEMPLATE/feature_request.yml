@@ -1,0 +1,44 @@
+name: Feature request
+description: Propose a product or workflow change
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: What pain does this solve for operations, billing, or customers?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+
+  - type: textarea
+    id: spec
+    attributes:
+      label: Specification reference
+      description: Section in specification.md, or "new — not in spec"
+
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: Affected surfaces
+      options:
+        - label: Staff web
+        - label: Customer portal
+        - label: API
+        - label: Worker / integrations
+        - label: Permissions / RBAC
+        - label: Data migration
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      placeholder: |
+        - [ ] ...

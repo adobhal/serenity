@@ -1,0 +1,30 @@
+{
+  "name": "@whrep/api-client",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm run generate && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "generate": "openapi-typescript openapi.json -o src/generated/openapi.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@whrep/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^17.4.4",
+    "openapi-typescript": "^7.6.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

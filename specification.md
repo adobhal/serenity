@@ -4,12 +4,13 @@
 | | |
 | --- | --- |
 | **Document** | Complete build specification for a new application |
-| **Status** | Ready for implementation handover, after final gap check |
+| **Status** | **Implemented in repo** — MVP feature set complete per build sequence §12; staging cutover & UAT remain operational tasks (see [`docs/MIGRATION.md`](./docs/MIGRATION.md)) |
+| **Implementation notes** | See [`CHANGELOG.md`](./CHANGELOG.md) and [`README.md`](./README.md). Open gaps: extending `packages/db/src/import-legacy.ts` beyond warehouses/customers for full legacy table cutover, staging import rehearsal & production deploy, optional portal seed user for e2e customer login, unresolved product decisions in §13 |
 | **Date** | 2026-12-23 (America/Chicago) |
 | **Audience** | Product owner, engineering, QA, operations, billing |
 | **Build type** | Clean greenfield rewrite. The new system is built from this document. The current `whrep-admin` application is a reference for business behavior and a source of data to migrate. It is not the codebase to extend. |
 
-This is the single document to hand to a team that will design, build, test, and launch the replacement platform. It defines the product, the technology stack, access control, every function, and every workflow.
+This document remains the authoritative product and workflow reference. Engineering onboarding, local setup, and operations runbooks live alongside it in the repository (`README.md`, `docs/`).
 
 ---
 

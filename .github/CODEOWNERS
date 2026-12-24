@@ -1,0 +1,12 @@
+# CODEOWNERS — customize handles before requiring owner review on protected branches.
+# Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owner for all paths (replace with @org/team or @github-user)
+* @adobhal
+
+# Optional path-specific owners (uncomment and adjust)
+# /apps/api/           @adobhal
+# /apps/worker/        @adobhal
+# /packages/db/        @adobhal
+# /packages/contracts/ @adobhal
+# /.github/            @adobhal

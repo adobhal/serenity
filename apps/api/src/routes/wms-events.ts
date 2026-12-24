@@ -1,0 +1,358 @@
+import crypto from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import {
+  createBillingCategorySchema,
+  createBillingCodeSchema,
+  createBillingRuleSchema,
+  createWmsConnectionSchema,
+  updateWmsConnectionSchema,
+  paginationQuerySchema,
+  wmsEventBatchIngestSchema,
+} from '@whrep/contracts';
+import {
+  billingCategories,
+  billingClassificationRules,
+  billingCodes,
+  wmsConnections,
+  wmsEvents,
+} from '@whrep/db';
+import type { AppContext } from '../context.js';
+import { writeAuditLog } from '../lib/audit.js';
+import { Errors } from '../lib/errors.js';
+import { timingSafeEqualStr } from '../lib/password.js';
+import { requireStaffPermissions } from '../middleware/auth.js';
+
+export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
+  /**
+   * High-throughput non-blocking WMS event ingestion endpoint (Section 7.15).
+   * Accepts single or batched envelopes (up to 500 events/request), validates auth via
+   * scoped Bearer API key OR per-connection HMAC-SHA256 webhook signature, enforces stream
+   * backpressure, enqueues onto the durable EventStream, and returns 202 Accepted immediately.
+   */
+  app.post('/integrations/wms/:connectionId/events', async (request, reply) => {
+    const connectionId = Number((request.params as { connectionId: string }).connectionId);
+    const [conn] = await ctx.db
+      .select()
+      .from(wmsConnections)
+      .where(and(eq(wmsConnections.id, connectionId), eq(wmsConnections.status, 'active')))
+      .limit(1);
+    if (!conn) throw Errors.notFound('Active WMS connection not found.');
+
+    // Authenticate via scoped API key OR HMAC webhook signature
+    const hasApiKeyPermission =
+      request.auth?.authType === 'api_key' &&
+      (request.auth.permissions.has('integrations.wms.manage') ||
+        request.auth.permissions.has('integrations.wms.ingest'));
+
+    if (!hasApiKeyPermission) {
+      const sigHeader = request.headers['x-webhook-signature'];
+      const tsHeader = request.headers['x-webhook-timestamp'];
+      if (
+        typeof sigHeader !== 'string' ||
+        typeof tsHeader !== 'string' ||
+        !conn.webhookSecretHash
+      ) {
+        throw Errors.unauthorized('Valid Bearer API key or HMAC webhook signature required.');
+      }
+      const tsMs = Number(tsHeader);
+      if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+        throw Errors.unauthorized('Webhook timestamp outside allowed 5-minute replay window.');
+      }
+      // Column stores the raw signing secret (server-side only; never returned in list APIs).
+      const expected = crypto
+        .createHmac('sha256', conn.webhookSecretHash)
+        .update(`${tsHeader}.${JSON.stringify(request.body ?? {})}`)
+        .digest('hex');
+      if (!timingSafeEqualStr(sigHeader, expected)) {
+        throw Errors.unauthorized('Invalid webhook signature.');
+      }
+    }
+
+    const rl = await ctx.rateLimiter.consume(`wms-ingest:${connectionId}`, 1200, 60);
+    if (!rl.allowed) throw Errors.tooManyRequests('WMS ingestion rate limit exceeded.');
+
+    const backlog = await ctx.eventStream.getBacklogLength();
+    if (backlog >= ctx.config.EVENT_STREAM_MAX_LAG) {
+      return reply
+        .status(503)
+        .header('Retry-After', '10')
+        .send({ code: 'backpressure', message: 'Event stream backlog threshold reached. Retry shortly.' });
+    }
+
+    const { events } = wmsEventBatchIngestSchema.parse(request.body);
+    const published = await ctx.eventStream.publishBatch(connectionId, events);
+
+    return reply.status(202).send({
+      accepted: true,
+      wms_connection_id: connectionId,
+      accepted_count: published.acceptedCount,
+    });
+  });
+
+  // --- WMS Connections ---
+  app.get(
+    '/wms-connections',
+    { preHandler: requireStaffPermissions('integrations.wms.manage') },
+    async () => {
+      const items = await ctx.db
+        .select({
+          id: wmsConnections.id,
+          name: wmsConnections.name,
+          provider_type: wmsConnections.providerType,
+          status: wmsConnections.status,
+          config: wmsConnections.config,
+          created_at: wmsConnections.createdAt,
+        })
+        .from(wmsConnections)
+        .orderBy(wmsConnections.id);
+      return { items };
+    },
+  );
+
+  app.post(
+    '/wms-connections',
+    { preHandler: requireStaffPermissions('integrations.wms.manage') },
+    async (request, reply) => {
+      const body = createWmsConnectionSchema.parse(request.body);
+      const [created] = await ctx.db
+        .insert(wmsConnections)
+        .values({
+          name: body.name,
+          providerType: body.provider_type,
+          webhookSecretHash: body.webhook_secret?.trim() || null,
+          status: body.status,
+          config: body.config,
+        })
+        .returning();
+      await writeAuditLog(ctx.db, {
+        actorUserId: request.auth!.userId,
+        actorEmail: request.auth!.email,
+        action: 'wms_connection.created',
+        targetType: 'wms_connection',
+        targetId: created!.id,
+        requestId: request.id,
+        ipAddress: request.ip,
+      });
+      const { webhookSecretHash: _webhookSecret, ...safeCreated } = created!;
+      return reply.status(201).send(safeCreated);
+    },
+  );
+
+  app.patch(
+    '/wms-connections/:id',
+    { preHandler: requireStaffPermissions('integrations.wms.manage') },
+    async (request) => {
+      const id = Number((request.params as { id: string }).id);
+      const body = updateWmsConnectionSchema.parse(request.body);
+      const [existing] = await ctx.db.select().from(wmsConnections).where(eq(wmsConnections.id, id)).limit(1);
+      if (!existing) throw Errors.notFound('WMS connection not found.');
+
+      const patch: Partial<typeof wmsConnections.$inferInsert> = {};
+      if (body.name !== undefined) patch.name = body.name;
+      if (body.status !== undefined) patch.status = body.status;
+      if (body.config !== undefined) patch.config = body.config;
+      if (body.webhook_secret !== undefined) {
+        patch.webhookSecretHash = body.webhook_secret.trim();
+      }
+
+      const [updated] = await ctx.db
+        .update(wmsConnections)
+        .set(patch)
+        .where(eq(wmsConnections.id, id))
+        .returning();
+
+      await writeAuditLog(ctx.db, {
+        actorUserId: request.auth!.userId,
+        actorEmail: request.auth!.email,
+        action: body.webhook_secret !== undefined ? 'wms_connection.webhook_rotated' : 'wms_connection.updated',
+        targetType: 'wms_connection',
+        targetId: id,
+        requestId: request.id,
+        ipAddress: request.ip,
+      });
+
+      const { webhookSecretHash: _webhookSecret, ...safeUpdated } = updated!;
+      return safeUpdated;
+    },
+  );
+
+  // --- Billing Categories, Codes & Classification Rules ---
+  app.get(
+    '/billing-categories',
+    { preHandler: requireStaffPermissions('billing.codes.view') },
+    async () => {
+      const items = await ctx.db
+        .select()
+        .from(billingCategories)
+        .orderBy(billingCategories.code);
+      return { items };
+    },
+  );
+
+  app.post(
+    '/billing-categories',
+    { preHandler: requireStaffPermissions('billing.codes.manage') },
+    async (request, reply) => {
+      const body = createBillingCategorySchema.parse(request.body);
+      const [created] = await ctx.db
+        .insert(billingCategories)
+        .values({
+          name: body.name,
+          code: body.code.toUpperCase(),
+          description: body.description || null,
+          isActive: body.is_active,
+        })
+        .returning();
+      return reply.status(201).send(created);
+    },
+  );
+
+  app.get(
+    '/billing-codes',
+    { preHandler: requireStaffPermissions('billing.codes.view') },
+    async () => {
+      const items = await ctx.db
+        .select({
+          id: billingCodes.id,
+          category_id: billingCodes.categoryId,
+          category_name: billingCategories.name,
+          code: billingCodes.code,
+          name: billingCodes.name,
+          bill_item_id: billingCodes.billItemId,
+          unit_of_measure: billingCodes.unitOfMeasure,
+          default_rate: billingCodes.defaultRate,
+          is_active: billingCodes.isActive,
+        })
+        .from(billingCodes)
+        .innerJoin(billingCategories, eq(billingCodes.categoryId, billingCategories.id))
+        .orderBy(billingCodes.code);
+      return { items };
+    },
+  );
+
+  app.post(
+    '/billing-codes',
+    { preHandler: requireStaffPermissions('billing.codes.manage') },
+    async (request, reply) => {
+      const body = createBillingCodeSchema.parse(request.body);
+      const [created] = await ctx.db
+        .insert(billingCodes)
+        .values({
+          categoryId: body.category_id,
+          code: body.code.toUpperCase(),
+          name: body.name,
+          billItemId: body.bill_item_id || null,
+          unitOfMeasure: body.unit_of_measure,
+          defaultRate: body.default_rate.toFixed(2),
+          isActive: body.is_active,
+        })
+        .returning();
+      return reply.status(201).send(created);
+    },
+  );
+
+  app.get(
+    '/billing-rules',
+    { preHandler: requireStaffPermissions('billing.codes.view') },
+    async () => {
+      const items = await ctx.db
+        .select()
+        .from(billingClassificationRules)
+        .orderBy(billingClassificationRules.priority, billingClassificationRules.id);
+      return { items };
+    },
+  );
+
+  app.post(
+    '/billing-rules',
+    { preHandler: requireStaffPermissions('billing.codes.manage') },
+    async (request, reply) => {
+      const body = createBillingRuleSchema.parse(request.body);
+      const [created] = await ctx.db
+        .insert(billingClassificationRules)
+        .values({
+          name: body.name,
+          priority: body.priority,
+          wmsConnectionId: body.wms_connection_id ?? null,
+          eventType: body.event_type,
+          warehouseId: body.warehouse_id ?? null,
+          customerId: body.customer_id ?? null,
+          matchConditions: body.match_conditions,
+          billingCategoryId: body.billing_category_id,
+          billingCodeId: body.billing_code_id,
+          quantityField: body.quantity_field,
+          rateOverride: body.rate_override != null ? body.rate_override.toFixed(2) : null,
+          isActive: body.is_active,
+        })
+        .returning();
+      return reply.status(201).send(created);
+    },
+  );
+
+  // --- Inspect & Reprocess WMS Events ---
+  app.get(
+    '/wms-events',
+    { preHandler: requireStaffPermissions('billing.events.view') },
+    async (request) => {
+      const raw = request.query as Record<string, string | undefined>;
+      const query = paginationQuerySchema.parse(raw);
+      const offset = (query.page - 1) * query.page_size;
+
+      const conditions = [];
+      if (raw.status) conditions.push(eq(wmsEvents.processingStatus, raw.status));
+      if (raw.event_type) conditions.push(eq(wmsEvents.eventType, raw.event_type));
+      if (raw.wms_connection_id) {
+        conditions.push(eq(wmsEvents.wmsConnectionId, Number(raw.wms_connection_id)));
+      }
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+      const [{ total } = { total: 0 }] = await ctx.db
+        .select({ total: count() })
+        .from(wmsEvents)
+        .where(whereClause);
+
+      const items = await ctx.db
+        .select()
+        .from(wmsEvents)
+        .where(whereClause)
+        .orderBy(desc(wmsEvents.occurredAt))
+        .limit(query.page_size)
+        .offset(offset);
+
+      return {
+        items,
+        pagination: {
+          page: query.page,
+          page_size: query.page_size,
+          total_items: total,
+          total_pages: Math.ceil(total / query.page_size),
+        },
+        summary: {
+          stream_backlog: await ctx.eventStream.getBacklogLength(),
+        },
+      };
+    },
+  );
+
+  app.post(
+    '/wms-events/reprocess',
+    { preHandler: requireStaffPermissions('billing.events.reprocess') },
+    async (request) => {
+      const body = (request.body as { event_ids?: number[]; status?: string } | undefined) ?? {};
+      const targetStatuses = body.status ? [body.status] : ['unclassified', 'dead_letter'];
+      const cond =
+        body.event_ids && body.event_ids.length > 0
+          ? inArray(wmsEvents.id, body.event_ids)
+          : inArray(wmsEvents.processingStatus, targetStatuses);
+
+      const rows = await ctx.db
+        .update(wmsEvents)
+        .set({ processingStatus: 'received', errorMessage: null })
+        .where(cond)
+        .returning({ id: wmsEvents.id });
+
+      return { queued_for_reprocess: rows.length };
+    },
+  );
+}

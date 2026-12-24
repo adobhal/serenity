@@ -9,26 +9,33 @@ import {
 } from '@whrep/contracts';
 import type { Database } from '@whrep/db';
 import { appointments, customers, jobRuns, outbounds } from '@whrep/db';
+import { loadWorkerConfig, type WorkerConfig } from '../config.js';
+import { loadTrustedExportFilters } from './export-job-trusted-filters.js';
+import { resolveExportWarehouseIds } from './export-warehouse-scope.js';
 
-function s3FromEnv(): S3Client {
+function s3FromConfig(config: WorkerConfig): S3Client {
   return new S3Client({
-    endpoint: process.env.S3_ENDPOINT,
-    region: process.env.S3_REGION ?? 'us-east-1',
+    endpoint: config.S3_ENDPOINT || undefined,
+    region: config.S3_REGION,
     credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? 'minioadmin',
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? 'minioadmin',
+      accessKeyId: config.S3_ACCESS_KEY_ID,
+      secretAccessKey: config.S3_SECRET_ACCESS_KEY,
     },
-    forcePathStyle: process.env.S3_FORCE_PATH_STYLE !== 'false',
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
   });
 }
 
-async function putExportCsv(jobRunId: number, csv: string, filename: string): Promise<string> {
-  const bucket = process.env.S3_BUCKET ?? 'whrep-pod';
+async function putExportCsv(
+  jobRunId: number,
+  csv: string,
+  filename: string,
+  config: WorkerConfig,
+): Promise<string> {
   const key = `exports/job-${jobRunId}/${filename}`;
-  const client = s3FromEnv();
+  const client = s3FromConfig(config);
   await client.send(
     new PutObjectCommand({
-      Bucket: bucket,
+      Bucket: config.S3_BUCKET,
       Key: key,
       Body: Buffer.from(csv, 'utf8'),
       ContentType: 'text/csv; charset=utf-8',
@@ -43,30 +50,56 @@ function warehouseScopeCondition(
     | typeof appointments.warehouseId
     | typeof outbounds.warehouseId,
 ) {
-  const allowed = filters.allowed_warehouse_ids;
-  if (Array.isArray(allowed) && allowed.length > 0) {
-    const ids = allowed.map((v) => Number(v)).filter((n) => Number.isFinite(n));
-    if (ids.length === 0) return sql`FALSE`;
-    return inArray(column, ids);
-  }
-  if (filters.warehouse_id) {
-    return eq(column, Number(filters.warehouse_id));
+  const scope = resolveExportWarehouseIds(filters);
+  if (scope.mode === 'none') return sql`FALSE`;
+  if (scope.mode === 'single') return eq(column, scope.ids[0]!);
+  if (scope.mode === 'list') return inArray(column, scope.ids);
+  return undefined;
+}
+
+function getTodayDateString(timeZone: string, now = new Date()): string {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt.format(now);
+}
+
+function parsePositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    if (Number.isInteger(n) && n > 0) return n;
   }
   return undefined;
 }
 
-function inboundWhere(filters: Record<string, unknown>) {
+function inboundWhere(filters: Record<string, unknown>, timeZone: string) {
   const conditions = [];
   const view = typeof filters.view === 'string' ? filters.view : 'all';
-  if (view === 'Open' || view === 'Closed' || view === 'Canceled') {
+  if (view === 'today') {
+    conditions.push(eq(appointments.date, getTodayDateString(timeZone)));
+    conditions.push(eq(appointments.status, 'Open'));
+  } else if (view === 'Open' || view === 'Closed' || view === 'Canceled') {
     conditions.push(eq(appointments.status, view));
   }
-  if (typeof filters.status === 'string') conditions.push(eq(appointments.status, filters.status));
-  if (typeof filters.date_from === 'string') conditions.push(gte(appointments.date, filters.date_from));
-  if (typeof filters.date_to === 'string') conditions.push(lte(appointments.date, filters.date_to));
+  if (typeof filters.status === 'string' && filters.status !== 'All') {
+    conditions.push(eq(appointments.status, filters.status));
+  }
+  if (typeof filters.date_from === 'string' && filters.date_from) {
+    conditions.push(gte(appointments.date, filters.date_from));
+  }
+  if (typeof filters.date_to === 'string' && filters.date_to) {
+    conditions.push(lte(appointments.date, filters.date_to));
+  }
+  const customerId = parsePositiveInt(filters.customer_id);
+  if (customerId !== undefined) {
+    conditions.push(eq(appointments.customerId, customerId));
+  }
   const whCond = warehouseScopeCondition(filters, appointments.warehouseId);
   if (whCond) conditions.push(whCond);
-  else if (Array.isArray(filters.allowed_warehouse_ids)) conditions.push(sql`FALSE`);
   if (typeof filters.q === 'string' && filters.q.trim()) {
     const pattern = `%${filters.q.trim()}%`;
     conditions.push(
@@ -83,12 +116,22 @@ function inboundWhere(filters: Record<string, unknown>) {
 
 function outboundWhere(filters: Record<string, unknown>) {
   const conditions = [];
-  if (typeof filters.status === 'string') conditions.push(eq(outbounds.status, filters.status));
-  if (typeof filters.date_from === 'string') conditions.push(gte(outbounds.pickUpDate, filters.date_from));
-  if (typeof filters.date_to === 'string') conditions.push(lte(outbounds.pickUpDate, filters.date_to));
+  const status = typeof filters.status === 'string' && filters.status ? filters.status : 'All';
+  if (status !== 'All') {
+    conditions.push(eq(outbounds.status, status));
+  }
+  if (typeof filters.date_from === 'string' && filters.date_from) {
+    conditions.push(gte(outbounds.pickUpDate, filters.date_from));
+  }
+  if (typeof filters.date_to === 'string' && filters.date_to) {
+    conditions.push(lte(outbounds.pickUpDate, filters.date_to));
+  }
+  const customerId = parsePositiveInt(filters.customer_id);
+  if (customerId !== undefined) {
+    conditions.push(eq(outbounds.customerId, customerId));
+  }
   const whCond = warehouseScopeCondition(filters, outbounds.warehouseId);
   if (whCond) conditions.push(whCond);
-  else if (Array.isArray(filters.allowed_warehouse_ids)) conditions.push(sql`FALSE`);
   if (typeof filters.q === 'string' && filters.q.trim()) {
     const pattern = `%${filters.q.trim()}%`;
     conditions.push(
@@ -101,10 +144,11 @@ function outboundWhere(filters: Record<string, unknown>) {
 export async function runAsyncExportInbounds(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'inbounds');
 
   const rows = await db
     .select({
@@ -125,7 +169,7 @@ export async function runAsyncExportInbounds(
     })
     .from(appointments)
     .innerJoin(customers, eq(appointments.customerId, customers.id))
-    .where(inboundWhere(filters))
+    .where(inboundWhere(filters, config.APP_TIMEZONE))
     .orderBy(asc(appointments.date), asc(appointments.startTime));
 
   const header = formatCsvRow(
@@ -169,7 +213,7 @@ export async function runAsyncExportInbounds(
     ),
   );
   const csv = header + lines.join('');
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)
@@ -185,10 +229,11 @@ export async function runAsyncExportInbounds(
 export async function runAsyncExportOutbounds(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'outbounds');
 
   const rows = await db
     .select({
@@ -228,7 +273,7 @@ export async function runAsyncExportOutbounds(
     ),
   );
   const csv = header + lines.join('');
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)
@@ -241,20 +286,42 @@ export async function runAsyncExportOutbounds(
     .where(eq(jobRuns.id, jobRunId));
 }
 
-function dateOnlyToEpochMs(date: string, timeZone: string, endOfDay: boolean): number {
-  const suffix = endOfDay ? 'T23:59:59.999' : 'T00:00:00.000';
-  const d = new Date(`${date}${suffix}`);
-  return d.getTime();
+export function dateOnlyToEpochMs(date: string, timeZone: string, endOfDay: boolean): number {
+  const [y, m, d] = date.split('-').map(Number);
+  const probeUtc = new Date(Date.UTC(y!, m! - 1, d!, 12, 0, 0));
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    timeZoneName: 'shortOffset',
+  }).formatToParts(probeUtc);
+  const offsetPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
+  const match = offsetPart.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+  let offsetMinutes = -480;
+  if (match) {
+    const sign = match[1] === '+' ? 1 : -1;
+    const hours = Number(match[2] ?? 0);
+    const mins = Number(match[3] ?? 0);
+    offsetMinutes = sign * (hours * 60 + mins);
+  }
+  const baseMs = Date.UTC(
+    y!,
+    m! - 1,
+    d!,
+    endOfDay ? 23 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 999 : 0,
+  );
+  return baseMs - offsetMinutes * 60 * 1000;
 }
 
-async function extensivBearerToken(): Promise<string> {
-  const orgKey = process.env.EXTENSIV_ORG_KEY ?? '';
-  const clientId = process.env.EXTENSIV_CLIENT_ID ?? '';
-  const clientSecret = process.env.EXTENSIV_CLIENT_SECRET ?? '';
+async function extensivBearerToken(config: WorkerConfig): Promise<string> {
+  const orgKey = config.EXTENSIV_ORG_KEY;
+  const clientId = config.EXTENSIV_CLIENT_ID;
+  const clientSecret = config.EXTENSIV_CLIENT_SECRET;
   if (!orgKey || !clientId || !clientSecret) {
     throw new Error('Extensiv credentials are not configured.');
   }
-  const authUrl = process.env.EXTENSIV_AUTH_URL ?? 'https://secure-wms.com';
+  const authUrl = config.EXTENSIV_AUTH_URL;
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
   const tokenRes = await fetch(`${authUrl}/auth/token?orgkey=${encodeURIComponent(orgKey)}`, {
     method: 'POST',
@@ -271,14 +338,15 @@ async function extensivBearerToken(): Promise<string> {
 export async function runAsyncExportExtensiv(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'extensiv');
 
-  const token = await extensivBearerToken();
-  const tz = process.env.APP_TIMEZONE ?? 'America/Los_Angeles';
-  const apiUrl = process.env.EXTENSIV_API_URL ?? 'https://secure-wms.com';
+  const token = await extensivBearerToken(config);
+  const tz = config.APP_TIMEZONE;
+  const apiUrl = config.EXTENSIV_API_URL;
   const payload: Record<string, unknown> = {
     warehouses: filters.warehouses,
     transactionType: filters.transaction_type,
@@ -318,7 +386,7 @@ export async function runAsyncExportExtensiv(
     throw new Error(`Extensiv export failed (${res.status})`);
   }
   const csv = await res.text();
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)

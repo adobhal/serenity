@@ -21,6 +21,7 @@ export default defineConfig({
         'packages/api-client/src/{url,index}.ts',
         'packages/ui/src/shell-gate.ts',
         'apps/api/src/lib/{export-scope,export-async-policy,inbound-list-view,billing-list-filters,errors,time}.ts',
+        'apps/worker/src/config.ts',
         'apps/worker/src/jobs/export-warehouse-scope.ts',
       ],
       exclude: ['**/*.test.ts'],

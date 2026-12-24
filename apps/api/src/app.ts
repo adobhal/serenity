@@ -22,6 +22,7 @@ import { registerProspectRoutes } from './routes/prospects.js';
 import { registerWarehouseRoutes } from './routes/warehouses.js';
 import { registerWmsEventRoutes } from './routes/wms-events.js';
 import { registerOperationsRoutes } from './routes/operations.js';
+import { registerOpenApiSchemas } from './lib/openapi-schemas.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -70,6 +71,18 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       },
       servers: [{ url: '/api/v1' }],
     },
+  });
+  registerOpenApiSchemas(app);
+
+  app.addHook('onResponse', async (request, reply) => {
+    if (ctx.config.NODE_ENV === 'test') return;
+    const ms = reply.elapsedTime;
+    if (ms >= 2000) {
+      request.log.warn(
+        { method: request.method, url: request.url, statusCode: reply.statusCode, responseTimeMs: ms },
+        'slow request',
+      );
+    }
   });
 
   app.addHook('preParsing', async (request, _reply, payload) => {

@@ -25,7 +25,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["def-11"];
+                    };
                 };
             };
         };
@@ -58,7 +60,18 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["def-12"];
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["def-12"];
+                    };
                 };
             };
         };
@@ -91,7 +104,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["def-7"];
+                    };
                 };
             };
         };
@@ -119,14 +134,47 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["def-3"];
+                };
+            };
             responses: {
                 /** @description Default Response */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["def-4"];
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["def-0"];
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["def-0"];
+                    };
+                };
+                /** @description Default Response */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["def-0"];
+                    };
                 };
             };
         };
@@ -223,7 +271,18 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["def-6"];
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["def-0"];
+                    };
                 };
             };
         };
@@ -3856,7 +3915,116 @@ export interface paths {
 }
 export type webhooks = Record<string, never>;
 export interface components {
-    schemas: never;
+    schemas: {
+        "def-0": components["schemas"]["def-0-ApiError"];
+        "def-0-ApiError": {
+            code: string;
+            message: string;
+            details?: unknown;
+        };
+        "def-1": components["schemas"]["def-1-PaginationQuery"];
+        "def-1-PaginationQuery": {
+            /** @default 1 */
+            page: number;
+            /** @default 50 */
+            page_size: number;
+            sort_by?: string;
+            /** @enum {string} */
+            sort_dir?: "asc" | "desc";
+            q?: string;
+        };
+        "def-2": components["schemas"]["def-2-PaginationMeta"];
+        "def-2-PaginationMeta": {
+            page: number;
+            page_size: number;
+            total_items: number;
+            total_pages: number;
+        };
+        "def-3": components["schemas"]["def-3-LoginRequest"];
+        "def-3-LoginRequest": {
+            /** Format: email */
+            email: string;
+            password: string;
+            /** @enum {string} */
+            app_surface?: "staff" | "portal";
+        };
+        "def-4": components["schemas"]["def-4-LoginSuccess"];
+        "def-4-LoginSuccess": {
+            /** @enum {boolean} */
+            ok: true;
+            csrf_token: string;
+            /** @enum {string} */
+            user_type: "staff" | "customer";
+        };
+        "def-5": components["schemas"]["def-5-GoogleLoginRequest"];
+        "def-5-GoogleLoginRequest": {
+            id_token: string;
+        };
+        "def-6": components["schemas"]["def-6-AuthMeResponse"];
+        "def-6-AuthMeResponse": {
+            user: {
+                id: number;
+                first_name: string;
+                last_name: string;
+                full_name: string;
+                /** Format: email */
+                email: string;
+                /** @enum {string} */
+                user_type: "staff" | "customer";
+            };
+            profile: {
+                id: number;
+                name: string;
+            };
+            permissions: string[];
+            /** @enum {string} */
+            warehouse_scope: "all" | "restricted";
+            assigned_warehouses: {
+                id: number;
+                name: string;
+                code: string | null;
+            }[];
+            tenant: {
+                id: number;
+                name: string;
+            } | null;
+            landing_path: string;
+            csrf_token: string | null;
+        };
+        "def-7": components["schemas"]["def-7-CsrfResponse"];
+        "def-7-CsrfResponse": {
+            csrf_token: string | null;
+        };
+        "def-8": components["schemas"]["def-8-ForgotPasswordRequest"];
+        "def-8-ForgotPasswordRequest": {
+            /** Format: email */
+            email: string;
+        };
+        "def-9": components["schemas"]["def-9-ResetPasswordRequest"];
+        "def-9-ResetPasswordRequest": {
+            uid: number;
+            token: string;
+            password: string;
+        };
+        "def-10": components["schemas"]["def-10-TokenPasswordConsumeRequest"];
+        "def-10-TokenPasswordConsumeRequest": {
+            token: string;
+            password: string;
+        };
+        "def-11": components["schemas"]["def-11-HealthLiveResponse"];
+        "def-11-HealthLiveResponse": {
+            /** @enum {string} */
+            status: "ok";
+        };
+        "def-12": components["schemas"]["def-12-HealthReadyResponse"];
+        "def-12-HealthReadyResponse": {
+            /** @enum {string} */
+            status: "ready" | "degraded";
+            checks: {
+                [key: string]: string;
+            };
+        };
+    };
     responses: never;
     parameters: never;
     requestBodies: never;

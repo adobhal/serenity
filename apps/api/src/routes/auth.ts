@@ -22,6 +22,7 @@ import type { AppSessionSurface } from '../lib/app-session-surface.js';
 import { buildSessionAuthSnapshot } from '../lib/auth-snapshot.js';
 import { clearAllSessionCookies, setSessionCookie } from '../lib/sessions.js';
 import { requireSignedIn } from '../middleware/auth.js';
+import { openApiRefs } from '../lib/openapi-schemas.js';
 
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 export const INVITE_TOKEN_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
@@ -68,11 +69,32 @@ export async function issuePasswordToken(
 }
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
-  app.get('/auth/csrf', async (request) => {
-    return { csrf_token: request.auth?.csrfToken ?? null };
-  });
+  app.get(
+    '/auth/csrf',
+    {
+      schema: {
+        response: { 200: openApiRefs.csrfResponse },
+      },
+    },
+    async (request) => {
+      return { csrf_token: request.auth?.csrfToken ?? null };
+    },
+  );
 
-  app.post('/auth/login', async (request, reply) => {
+  app.post(
+    '/auth/login',
+    {
+      schema: {
+        body: openApiRefs.loginRequest,
+        response: {
+          200: openApiRefs.loginSuccess,
+          401: openApiRefs.apiError,
+          403: openApiRefs.apiError,
+          429: openApiRefs.apiError,
+        },
+      },
+    },
+    async (request, reply) => {
     const body = loginRequestSchema.parse(request.body);
     const email = body.email.toLowerCase();
 
@@ -168,7 +190,8 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       csrf_token: session.csrfToken,
       user_type: user.userType,
     };
-  });
+    },
+  );
 
   app.post('/auth/google', async (request, reply) => {
     const headerSurface = request.headers['x-app-surface'];
@@ -231,7 +254,15 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     return { ok: true };
   });
 
-  app.get('/auth/me', { preHandler: requireSignedIn() }, async (request) => {
+  app.get(
+    '/auth/me',
+    {
+      preHandler: requireSignedIn(),
+      schema: {
+        response: { 200: openApiRefs.authMeResponse, 401: openApiRefs.apiError },
+      },
+    },
+    async (request) => {
     const auth = request.auth!;
     const permissions = Array.from(auth.permissions).sort();
     return {
@@ -254,7 +285,8 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       landing_path: getLandingPath(auth.userType, permissions),
       csrf_token: auth.csrfToken ?? null,
     };
-  });
+    },
+  );
 
   app.post('/auth/password/forgot', async (request) => {
     const body = forgotPasswordSchema.parse(request.body);

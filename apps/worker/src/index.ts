@@ -151,7 +151,26 @@ async function main() {
 
   logger.info('WHREP worker started (BullMQ scheduler + WMS event stream consumer).');
 
+  const metricsInterval = setInterval(() => {
+    void (async () => {
+      try {
+        const counts = await backupQueue.getJobCounts(
+          'waiting',
+          'active',
+          'delayed',
+          'failed',
+          'completed',
+        );
+        logger.info({ queue: counts }, 'worker queue snapshot');
+      } catch (err) {
+        logger.warn({ err }, 'worker metrics snapshot failed');
+      }
+    })();
+  }, 60_000);
+  metricsInterval.unref();
+
   const shutdown = async () => {
+    clearInterval(metricsInterval);
     abortController.abort();
     await Promise.allSettled([worker.close(), backupQueue.close(), consumerPromise]);
     await bullConnection.quit().catch(() => undefined);

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, count, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { paginationQuerySchema } from '@whrep/contracts';
 import {
   appointments,
@@ -11,7 +11,8 @@ import {
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { parseOptionalDateQuery, parsePositiveIntId } from '../lib/params.js';
+import { parsePositiveIntId } from '../lib/params.js';
+import { buildPortalInboundWhere } from '../lib/portal-inbound-filters.js';
 import { requirePortalPermissions } from '../middleware/auth.js';
 
 export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -25,25 +26,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
       const query = paginationQuerySchema.parse(raw);
       const offset = (query.page - 1) * query.page_size;
 
-      const conditions = [eq(appointments.customerId, tenantId)];
-      if (raw.status && ['Open', 'Closed', 'Canceled'].includes(raw.status)) {
-        conditions.push(eq(appointments.status, raw.status));
-      }
-      const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
-      const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
-      if (dateFrom) conditions.push(gte(appointments.date, dateFrom));
-      if (dateTo) conditions.push(lte(appointments.date, dateTo));
-      if (query.q) {
-        const pattern = `%${query.q}%`;
-        conditions.push(
-          or(
-            ilike(appointments.container, pattern),
-            ilike(appointments.po, pattern),
-            ilike(appointments.carrier, pattern),
-          )!,
-        );
-      }
-      const whereClause = and(...conditions);
+      const whereClause = buildPortalInboundWhere(tenantId, raw, query);
 
       const [{ total } = { total: 0 }] = await ctx.db
         .select({ total: count() })

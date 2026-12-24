@@ -72,7 +72,12 @@ export class InMemoryEmailSender implements EmailSender {
 }
 
 export function createEmailSender(config: AppConfig): EmailSender {
-  if (config.EMAIL_PROVIDER === 'mailgun' && config.MAILGUN_API_KEY && config.MAILGUN_DOMAIN) {
+  if (config.EMAIL_PROVIDER === 'mailgun') {
+    if (!config.MAILGUN_API_KEY || !config.MAILGUN_DOMAIN) {
+      throw new Error(
+        'EMAIL_PROVIDER=mailgun requires both MAILGUN_API_KEY and MAILGUN_DOMAIN to be configured.',
+      );
+    }
     return new MailgunEmailSender(config);
   }
   if (config.EMAIL_PROVIDER === 'noop' || config.NODE_ENV === 'test') {

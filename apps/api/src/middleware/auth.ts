@@ -1,19 +1,16 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { eq } from 'drizzle-orm';
+import type { Redis } from 'ioredis';
 import { validateApiKeyPermissions, type PermissionCode, type UserType, type WarehouseScope } from '@whrep/contracts';
 import type { Database } from '@whrep/db';
-import {
-  apiKeys,
-  customers,
-  profilePermissions,
-  profiles,
-  users,
-} from '@whrep/db';
+import { apiKeys, users } from '@whrep/db';
+import { buildSessionAuthSnapshot } from '../lib/auth-snapshot.js';
+import { resolveAppSessionSurface } from '../lib/app-session-surface.js';
 import { Errors } from '../lib/errors.js';
 import { sha256Hex, timingSafeEqualStr } from '../lib/password.js';
 import { loadStaffProfilePermissionCodes } from '../lib/staff-profile-permissions.js';
 import { loadStaffWarehouseScope } from '../lib/staff-warehouse-scope.js';
-import { getSessionCookieName, type SessionStore } from '../lib/sessions.js';
+import { resolveSessionIdFromCookies, type SessionStore } from '../lib/sessions.js';
 
 export interface AssignedWarehouse {
   id: number;
@@ -51,6 +48,7 @@ export async function resolveAuthContext(
   db: Database,
   sessionStore: SessionStore,
   cookieSecure: boolean,
+  redis: Redis | null = null,
 ): Promise<AuthContext | null> {
   // 1. Check Bearer API Key (for machine-to-machine callers)
   const authHeader = request.headers.authorization;
@@ -65,10 +63,21 @@ export async function resolveAuthContext(
     if (keyRow.expiresAt && keyRow.expiresAt.getTime() < Date.now()) {
       throw Errors.unauthorized('API key has expired.');
     }
-    await db
-      .update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, keyRow.id));
+    if (redis) {
+      const touchKey = `whrep:ak:last_used:${keyRow.id}`;
+      const acquired = await redis.set(touchKey, '1', 'EX', 60, 'NX');
+      if (acquired === 'OK') {
+        await db
+          .update(apiKeys)
+          .set({ lastUsedAt: new Date() })
+          .where(eq(apiKeys.id, keyRow.id));
+      }
+    } else {
+      await db
+        .update(apiKeys)
+        .set({ lastUsedAt: new Date() })
+        .where(eq(apiKeys.id, keyRow.id));
+    }
 
     const creatorPermissions = await loadStaffProfilePermissionCodes(db, keyRow.createdBy);
     if (!creatorPermissions) {
@@ -103,71 +112,50 @@ export async function resolveAuthContext(
   }
 
   // 2. Check Redis server-side session cookie
-  const cookieName = getSessionCookieName(cookieSecure);
-  const sessionId = request.cookies?.[cookieName];
+  const surface = resolveAppSessionSurface(request);
+  const sessionId = resolveSessionIdFromCookies(request.cookies, cookieSecure, surface);
   if (!sessionId) return null;
 
   const session = await sessionStore.getAndTouch(sessionId);
   if (!session) return null;
 
-  const [user] = await db.select().from(users).where(eq(users.id, session.userId)).limit(1);
-  if (!user || !user.isActive) {
+  const [userRow] = await db
+    .select({ isActive: users.isActive, updatedAt: users.updatedAt })
+    .from(users)
+    .where(eq(users.id, session.userId))
+    .limit(1);
+  if (!userRow?.isActive) {
     await sessionStore.destroy(sessionId);
     return null;
   }
 
-  let customerName: string | null = null;
-  if (user.userType === 'customer') {
-    if (!user.customerId) {
+  let snapshot = session.authSnapshot;
+  if (!snapshot || snapshot.userUpdatedAtMs !== userRow.updatedAt.getTime()) {
+    const rebuilt = await buildSessionAuthSnapshot(db, session.userId);
+    if (!rebuilt) {
       await sessionStore.destroy(sessionId);
       return null;
     }
-    const [cust] = await db
-      .select()
-      .from(customers)
-      .where(eq(customers.id, user.customerId))
-      .limit(1);
-    if (!cust || cust.status !== 'active') {
-      await sessionStore.destroy(sessionId);
-      return null;
-    }
-    customerName = cust.name;
+    snapshot = rebuilt;
+    await sessionStore.attachAuthSnapshot(sessionId, rebuilt);
   }
-
-  const [profile] = await db
-    .select()
-    .from(profiles)
-    .where(eq(profiles.id, user.profileId))
-    .limit(1);
-  if (!profile) return null;
-
-  const permRows = await db
-    .select({ code: profilePermissions.permissionCode })
-    .from(profilePermissions)
-    .where(eq(profilePermissions.profileId, user.profileId));
-
-  const { warehouseScope, assignedWarehouses } =
-    user.userType === 'staff'
-      ? await loadStaffWarehouseScope(db, user.id)
-      : { warehouseScope: 'all' as WarehouseScope, assignedWarehouses: [] as AssignedWarehouse[] };
 
   return {
     authType: 'session',
     sessionId: session.sessionId,
     csrfToken: session.csrfToken,
-    userId: user.id,
-    email: user.email,
-    firstName: user.firstName,
-    lastName: user.lastName,
-    userType: user.userType as UserType,
-    profileId: profile.id,
-    profileName: profile.name,
-    permissions: new Set(permRows.map((p) => p.code)),
-    warehouseScope:
-      user.userType === 'staff' ? warehouseScope : (user.warehouseScope as WarehouseScope),
-    assignedWarehouses,
-    customerId: user.customerId,
-    customerName,
+    userId: session.userId,
+    email: snapshot.email,
+    firstName: snapshot.firstName,
+    lastName: snapshot.lastName,
+    userType: snapshot.userType as UserType,
+    profileId: snapshot.profileId,
+    profileName: snapshot.profileName,
+    permissions: new Set(snapshot.permissions),
+    warehouseScope: snapshot.warehouseScope,
+    assignedWarehouses: snapshot.assignedWarehouses,
+    customerId: snapshot.customerId,
+    customerName: snapshot.customerName,
   };
 }
 

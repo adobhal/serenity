@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import {
   AuditOutlined,
   BankOutlined,
@@ -17,10 +17,10 @@ import {
   TruckOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { Avatar, Button, Divider, Dropdown, Form, Input, Layout, Menu, Tag, message } from 'antd';
+import { Avatar, Button, Divider, Dropdown, Form, Input, Layout, Menu, Spin, Tag, message } from 'antd';
 import { Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '@whrep/api-client';
-import { STAFF_PAGE_CATALOG, shouldShowStaffOpsSummary } from '@whrep/contracts';
+import { STAFF_PAGE_CATALOG, canAccessPageEntry, shouldShowStaffOpsSummary } from '@whrep/contracts';
 import {
   AccountPage,
   AuthScreen,
@@ -34,49 +34,56 @@ import {
   TokenPasswordSetupPage,
   useAuth,
 } from '@whrep/ui';
-import {
-  ApiKeysPage,
-  AuditLogPage,
-  JobsHealthPage,
-  CustomerFormPage,
-  CustomerViewPage,
-  CustomersListPage,
-  ProfileEditPage,
-  ProfilesListPage,
-  ProspectFormPage,
-  ProspectViewPage,
-  ProspectsListPage,
-  ReportsPage,
-  UserFormPage,
-  UsersListPage,
-  WarehouseFormPage,
-  WarehousesListPage,
-} from './pages/admin.js';
-import {
-  ExtensivChargesPage,
-  InvoiceComposePage,
-  InvoiceViewPage,
-  InvoicesListPage,
-  ProjectFormPage,
-  ProjectViewPage,
-  ProjectsListPage,
-  TruckingFormPage,
-  TruckingListPage,
-  TruckingViewPage,
-  WmsBillingEventsPage,
-} from './pages/billing.js';
-import {
-  FbaFormPage,
-  FbaListPage,
-  FbaReceiptCreatePage,
-  FbaViewPage,
-  InboundFormPage,
-  InboundViewPage,
-  InboundsListPage,
-  OutboundFormPage,
-  OutboundViewPage,
-  OutboundsListPage,
-} from './pages/operations.js';
+
+// Route-level code-split feature modules
+const InboundsListPage = lazy(() => import('./pages/operations/inbounds.js').then((m) => ({ default: m.InboundsListPage })));
+const InboundFormPage = lazy(() => import('./pages/operations/inbounds.js').then((m) => ({ default: m.InboundFormPage })));
+const InboundViewPage = lazy(() => import('./pages/operations/inbounds.js').then((m) => ({ default: m.InboundViewPage })));
+
+const OutboundsListPage = lazy(() => import('./pages/operations/outbounds.js').then((m) => ({ default: m.OutboundsListPage })));
+const OutboundFormPage = lazy(() => import('./pages/operations/outbounds.js').then((m) => ({ default: m.OutboundFormPage })));
+const OutboundViewPage = lazy(() => import('./pages/operations/outbounds.js').then((m) => ({ default: m.OutboundViewPage })));
+
+const FbaListPage = lazy(() => import('./pages/operations/fba.js').then((m) => ({ default: m.FbaListPage })));
+const FbaFormPage = lazy(() => import('./pages/operations/fba.js').then((m) => ({ default: m.FbaFormPage })));
+const FbaViewPage = lazy(() => import('./pages/operations/fba.js').then((m) => ({ default: m.FbaViewPage })));
+const FbaReceiptCreatePage = lazy(() => import('./pages/operations/fba.js').then((m) => ({ default: m.FbaReceiptCreatePage })));
+
+const ProjectsListPage = lazy(() => import('./pages/billing/projects.js').then((m) => ({ default: m.ProjectsListPage })));
+const ProjectFormPage = lazy(() => import('./pages/billing/projects.js').then((m) => ({ default: m.ProjectFormPage })));
+const ProjectViewPage = lazy(() => import('./pages/billing/projects.js').then((m) => ({ default: m.ProjectViewPage })));
+
+const TruckingListPage = lazy(() => import('./pages/billing/trucking.js').then((m) => ({ default: m.TruckingListPage })));
+const TruckingFormPage = lazy(() => import('./pages/billing/trucking.js').then((m) => ({ default: m.TruckingFormPage })));
+const TruckingViewPage = lazy(() => import('./pages/billing/trucking.js').then((m) => ({ default: m.TruckingViewPage })));
+
+const InvoicesListPage = lazy(() => import('./pages/billing/invoices.js').then((m) => ({ default: m.InvoicesListPage })));
+const InvoiceComposePage = lazy(() => import('./pages/billing/invoices.js').then((m) => ({ default: m.InvoiceComposePage })));
+const InvoiceViewPage = lazy(() => import('./pages/billing/invoices.js').then((m) => ({ default: m.InvoiceViewPage })));
+
+const ExtensivChargesPage = lazy(() => import('./pages/billing/extensiv.js').then((m) => ({ default: m.ExtensivChargesPage })));
+const WmsBillingEventsPage = lazy(() => import('./pages/billing/wms-billing.js').then((m) => ({ default: m.WmsBillingEventsPage })));
+
+const WarehousesListPage = lazy(() => import('./pages/admin/warehouses.js').then((m) => ({ default: m.WarehousesListPage })));
+const WarehouseFormPage = lazy(() => import('./pages/admin/warehouses.js').then((m) => ({ default: m.WarehouseFormPage })));
+
+const CustomersListPage = lazy(() => import('./pages/admin/customers.js').then((m) => ({ default: m.CustomersListPage })));
+const CustomerFormPage = lazy(() => import('./pages/admin/customers.js').then((m) => ({ default: m.CustomerFormPage })));
+const CustomerViewPage = lazy(() => import('./pages/admin/customers.js').then((m) => ({ default: m.CustomerViewPage })));
+
+const UsersListPage = lazy(() => import('./pages/admin/users-profiles.js').then((m) => ({ default: m.UsersListPage })));
+const UserFormPage = lazy(() => import('./pages/admin/users-profiles.js').then((m) => ({ default: m.UserFormPage })));
+const ProfilesListPage = lazy(() => import('./pages/admin/users-profiles.js').then((m) => ({ default: m.ProfilesListPage })));
+const ProfileEditPage = lazy(() => import('./pages/admin/users-profiles.js').then((m) => ({ default: m.ProfileEditPage })));
+
+const JobsHealthPage = lazy(() => import('./pages/admin/jobs-keys-audit.js').then((m) => ({ default: m.JobsHealthPage })));
+const ApiKeysPage = lazy(() => import('./pages/admin/jobs-keys-audit.js').then((m) => ({ default: m.ApiKeysPage })));
+const AuditLogPage = lazy(() => import('./pages/admin/jobs-keys-audit.js').then((m) => ({ default: m.AuditLogPage })));
+
+const ReportsPage = lazy(() => import('./pages/admin/reports-prospects.js').then((m) => ({ default: m.ReportsPage })));
+const ProspectFormPage = lazy(() => import('./pages/admin/reports-prospects.js').then((m) => ({ default: m.ProspectFormPage })));
+const ProspectsListPage = lazy(() => import('./pages/admin/reports-prospects.js').then((m) => ({ default: m.ProspectsListPage })));
+const ProspectViewPage = lazy(() => import('./pages/admin/reports-prospects.js').then((m) => ({ default: m.ProspectViewPage })));
 
 function StaffLoginPage() {
   const { me, refresh } = useAuth();
@@ -158,7 +165,7 @@ function StaffShell() {
   const groupedNav = React.useMemo(() => {
     const groups = new Map<string, Array<{ key: string; icon: React.ReactNode; label: string }>>();
     for (const entry of STAFF_PAGE_CATALOG) {
-      if (!entry.showInNav || !hasPermission(entry.permission)) continue;
+      if (!entry.showInNav || !canAccessPageEntry(entry, hasPermission)) continue;
       const gName = entry.navGroup ?? 'General';
       const arr = groups.get(gName) ?? [];
       arr.push({ key: entry.path, icon: NAV_ICONS[entry.path], label: entry.label });
@@ -260,7 +267,15 @@ function StaffShell() {
         </Layout.Header>
         <Layout.Content className="whrep-app-content whrep-page-stack">
           {shouldShowStaffOpsSummary(location.pathname) && <OperationalSummaryStrip />}
-          <Outlet />
+          <Suspense
+            fallback={
+              <div className="whrep-loading-center">
+                <Spin size="large" />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </Layout.Content>
       </Layout>
     </Layout>
@@ -275,8 +290,8 @@ export function App() {
     <Routes>
       <Route path="/login" element={<StaffLoginPage />} />
       <Route path="/reset-password" element={<ForgotPasswordPage />} />
-      <Route path="/reset-password/:uid/:token" element={<TokenPasswordSetupPage mode="reset" />} />
-      <Route path="/accept-invite/:uid/:token" element={<TokenPasswordSetupPage mode="invite" />} />
+      <Route path="/reset-password/complete" element={<TokenPasswordSetupPage mode="reset" />} />
+      <Route path="/accept-invite" element={<TokenPasswordSetupPage mode="invite" />} />
 
       <Route element={<StaffShell />}>
         <Route path="/" element={<Navigate to={me ? me.landing_path : '/login'} replace />} />
@@ -338,7 +353,18 @@ export function App() {
         <Route path="/access/profiles" element={<ProtectedRoute permission="access.profiles.view" userType="staff"><ProfilesListPage /></ProtectedRoute>} />
         <Route path="/access/profiles/:id" element={<ProtectedRoute permission="access.profiles.manage" userType="staff"><ProfileEditPage /></ProtectedRoute>} />
         <Route path="/access/api-keys" element={<ProtectedRoute permission="api_keys.manage" userType="staff"><ApiKeysPage /></ProtectedRoute>} />
-        <Route path="/access/jobs" element={<ProtectedRoute permission="audit.view" userType="staff"><JobsHealthPage /></ProtectedRoute>} />
+        <Route
+          path="/access/jobs"
+          element={
+            <ProtectedRoute
+              permission="audit.view"
+              anyPermissions={['audit.view', 'inbounds.export', 'outbounds.export', 'extensiv.export']}
+              userType="staff"
+            >
+              <JobsHealthPage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/access/audit" element={<ProtectedRoute permission="audit.view" userType="staff"><AuditLogPage /></ProtectedRoute>} />
 
         {/* Reports & Prospects */}

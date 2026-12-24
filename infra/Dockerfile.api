@@ -6,7 +6,10 @@ FROM base AS build
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* turbo.json tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/api ./apps/api
-RUN pnpm install --frozen-lockfile || pnpm install
+COPY apps/worker/package.json ./apps/worker/package.json
+COPY apps/staff-web/package.json ./apps/staff-web/package.json
+COPY apps/customer-portal/package.json ./apps/customer-portal/package.json
+RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @whrep/api... build
 
 FROM node:24-alpine AS runtime

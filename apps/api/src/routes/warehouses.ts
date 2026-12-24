@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, count, eq, ilike, inArray, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, or } from 'drizzle-orm';
 import {
   createWarehouseSchema,
   paginationQuerySchema,
@@ -7,18 +7,24 @@ import {
 } from '@whrep/contracts';
 import {
   appointments,
+  billableCharges,
+  billingClassificationRules,
   fbaRemovals,
   invoices,
   outbounds,
   projects,
   trucking,
   userWarehouses,
+  users,
   warehouses,
+  wmsEvents,
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
+import { parsePositiveIntId } from '../lib/params.js';
 import {
+  assertWarehouseReadable,
   getAllowedWarehouseIds,
   requireAnyStaffPermission,
   requireStaffPermissions,
@@ -58,16 +64,26 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
       }
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-      const [{ total } = { total: 0 }] = await ctx.db
+      const [{ total } = { total: 0 }] = await ctx.readDb
         .select({ total: count() })
         .from(warehouses)
         .where(whereClause);
 
-      const items = await ctx.db
+      const dir = query.sort_dir === 'desc' ? desc : asc;
+      const sortCol =
+        query.sort_by === 'code'
+          ? warehouses.code
+          : query.sort_by === 'status'
+            ? warehouses.status
+            : query.sort_by === 'created_at'
+              ? warehouses.createdAt
+              : warehouses.name;
+
+      const items = await ctx.readDb
         .select()
         .from(warehouses)
         .where(whereClause)
-        .orderBy(warehouses.name)
+        .orderBy(dir(sortCol), asc(warehouses.id))
         .limit(query.page_size)
         .offset(offset);
 
@@ -106,7 +122,8 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
   );
 
   app.get('/warehouses/:id', { preHandler: requireStaffPermissions('warehouses.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'warehouse ID');
+    assertWarehouseReadable(request.auth!, id);
     const [w] = await ctx.db.select().from(warehouses).where(eq(warehouses.id, id)).limit(1);
     if (!w) throw Errors.notFound('Warehouse not found.');
     return {
@@ -160,28 +177,42 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.patch('/warehouses/:id', { preHandler: requireStaffPermissions('warehouses.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'warehouse ID');
     const body = updateWarehouseSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(warehouses).where(eq(warehouses.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Warehouse not found.');
 
-    const [updated] = await ctx.db
-      .update(warehouses)
-      .set({
-        name: body.name ?? existing.name,
-        code: body.code !== undefined ? body.code || null : existing.code,
-        address: body.address !== undefined ? body.address || null : existing.address,
-        timezone: body.timezone ?? existing.timezone,
-        extensivWarehouseId:
-          body.extensiv_warehouse_id !== undefined
-            ? body.extensiv_warehouse_id || null
-            : existing.extensivWarehouseId,
-        externalMappings: body.external_mappings ?? existing.externalMappings,
-        status: body.status ?? existing.status,
-        updatedAt: new Date(),
-      })
-      .where(eq(warehouses.id, id))
-      .returning();
+    const updated = await ctx.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(warehouses)
+        .set({
+          name: body.name ?? existing.name,
+          code: body.code !== undefined ? body.code || null : existing.code,
+          address: body.address !== undefined ? body.address || null : existing.address,
+          timezone: body.timezone ?? existing.timezone,
+          extensivWarehouseId:
+            body.extensiv_warehouse_id !== undefined
+              ? body.extensiv_warehouse_id || null
+              : existing.extensivWarehouseId,
+          externalMappings: body.external_mappings ?? existing.externalMappings,
+          status: body.status ?? existing.status,
+          updatedAt: new Date(),
+        })
+        .where(eq(warehouses.id, id))
+        .returning();
+
+      const assignedUsers = await tx
+        .select({ userId: userWarehouses.userId })
+        .from(userWarehouses)
+        .where(eq(userWarehouses.warehouseId, id));
+      if (assignedUsers.length > 0) {
+        await tx
+          .update(users)
+          .set({ updatedAt: new Date() })
+          .where(inArray(users.id, assignedUsers.map((u) => u.userId)));
+      }
+      return row!;
+    });
 
     await writeAuditLog(ctx.db, {
       actorUserId: request.auth!.userId,
@@ -192,18 +223,18 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
       requestId: request.id,
       ipAddress: request.ip,
       beforeState: { name: existing.name, status: existing.status },
-      afterState: { name: updated!.name, status: updated!.status },
+      afterState: { name: updated.name, status: updated.status },
     });
 
     return updated;
   });
 
   app.delete('/warehouses/:id', { preHandler: requireStaffPermissions('warehouses.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'warehouse ID');
     const [existing] = await ctx.db.select().from(warehouses).where(eq(warehouses.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Warehouse not found.');
 
-    const [inb, outb, fba, proj, trk, inv, usr] = await Promise.all([
+    const [inb, outb, fba, proj, trk, inv, usr, wmsEv, charges, rules] = await Promise.all([
       ctx.db.select({ c: count() }).from(appointments).where(eq(appointments.warehouseId, id)),
       ctx.db.select({ c: count() }).from(outbounds).where(eq(outbounds.warehouseId, id)),
       ctx.db.select({ c: count() }).from(fbaRemovals).where(eq(fbaRemovals.warehouseId, id)),
@@ -211,6 +242,12 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
       ctx.db.select({ c: count() }).from(trucking).where(eq(trucking.warehouseId, id)),
       ctx.db.select({ c: count() }).from(invoices).where(eq(invoices.warehouseId, id)),
       ctx.db.select({ c: count() }).from(userWarehouses).where(eq(userWarehouses.warehouseId, id)),
+      ctx.db.select({ c: count() }).from(wmsEvents).where(eq(wmsEvents.warehouseId, id)),
+      ctx.db.select({ c: count() }).from(billableCharges).where(eq(billableCharges.warehouseId, id)),
+      ctx.db
+        .select({ c: count() })
+        .from(billingClassificationRules)
+        .where(eq(billingClassificationRules.warehouseId, id)),
     ]);
 
     const counts = {
@@ -221,6 +258,9 @@ export async function registerWarehouseRoutes(app: FastifyInstance, ctx: AppCont
       trucking: trk[0]!.c,
       invoices: inv[0]!.c,
       user_scopes: usr[0]!.c,
+      wms_events: wmsEv[0]!.c,
+      billable_charges: charges[0]!.c,
+      billing_rules: rules[0]!.c,
     };
     const totalRefs = Object.values(counts).reduce((a, b) => a + b, 0);
     if (totalRefs > 0) {

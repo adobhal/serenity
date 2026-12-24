@@ -28,8 +28,13 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "happy-dom": "^17.4.4",
+<<<<<<< HEAD
     "typescript": "^6.0.3",
     "vite": "^6.2.3",
+=======
+    "typescript": "^5.8.3",
+    "vite": "^8.4.5",
+>>>>>>> origin/main
     "vitest": "^3.1.2"
   }
 }

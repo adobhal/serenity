@@ -17,6 +17,7 @@
     "format:check": "prettier --check .",
     "db:migrate": "pnpm --filter @whrep/db migrate",
     "db:seed": "pnpm --filter @whrep/db seed",
+    "db:seed:sample": "pnpm --filter @whrep/db seed:sample",
     "db:import": "pnpm --filter @whrep/db import:legacy",
     "openapi:generate": "pnpm --filter @whrep/api openapi:export && pnpm --filter @whrep/api-client generate",
     "openapi:check": "pnpm openapi:generate && git diff --exit-code packages/api-client/openapi.json packages/api-client/src/generated/openapi.ts",

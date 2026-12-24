@@ -937,7 +937,7 @@ Default page size 50. Maximum 200. Filtering, sorting (`sort_by`, `sort_dir`), a
 | POST | `/auth/google` | Public |
 | GET | `/users/lookup` | `users.lookup` |
 | GET, POST | `/users` | `users.view`, `users.manage` |
-| GET, PATCH | `/users/:id` | `users.view`, `users.manage` |
+| GET, PATCH, DELETE | `/users/:id` | `users.view`, `users.manage` (delete requires `users.manage`) |
 | POST | `/users/:id/invite` | `users.manage` |
 | POST | `/users/:id/reset-password` | `users.manage` |
 | POST | `/users/:id/revoke-sessions` | `users.manage` |

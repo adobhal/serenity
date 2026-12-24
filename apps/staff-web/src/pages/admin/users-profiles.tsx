@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, Checkbox, Form, Input, Select, Space, Switch, Table, Tag, message } from 'antd';
+import { Button, Card, Checkbox, Form, Input, Popconfirm, Select, Space, Switch, Table, Tag, message } from 'antd';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, useAuth } from '@whrep/ui';
@@ -22,7 +22,7 @@ interface UserRow {
 }
 
 export function UsersListPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, me } = useAuth();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
@@ -120,6 +120,28 @@ export function UsersListPage() {
                   >
                     Revoke Sessions
                   </Button>
+                  <Popconfirm
+                    title="Permanently delete this user?"
+                    description={
+                      u.id === me?.user.id
+                        ? 'You cannot delete your own account.'
+                        : 'Portal users can be recreated from the customer record. This cannot be undone.'
+                    }
+                    disabled={u.id === me?.user.id}
+                    onConfirm={async () => {
+                      try {
+                        await api.delete(`/users/${u.id}`);
+                        message.success('User deleted.');
+                        qc.invalidateQueries({ queryKey: ['users'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Cannot delete user.');
+                      }
+                    }}
+                  >
+                    <Button size="small" type="link" danger disabled={u.id === me?.user.id}>
+                      Delete
+                    </Button>
+                  </Popconfirm>
                 </Space>
               ) : null,
           },

@@ -9,6 +9,7 @@ import {
   customers,
   profilePermissions,
   profiles,
+  projects,
   userWarehouses,
   users,
   warehouses,
@@ -407,6 +408,63 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
       requestId: request.id,
       ipAddress: request.ip,
     });
+    return { ok: true };
+  });
+
+  app.delete('/users/:id', { preHandler: requireStaffPermissions('users.manage') }, async (request) => {
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
+    if (request.auth!.userId === id) {
+      throw Errors.forbidden('You cannot delete your own user account.');
+    }
+
+    const [existing] = await ctx.db.select().from(users).where(eq(users.id, id)).limit(1);
+    if (!existing) throw Errors.notFound('User not found.');
+
+    if (existing.isActive) {
+      const profilePerms = await ctx.db
+        .select({ code: profilePermissions.permissionCode })
+        .from(profilePermissions)
+        .where(eq(profilePermissions.profileId, existing.profileId));
+      const permSet = new Set(profilePerms.map((p) => p.code));
+      if (permSet.has('users.manage') && permSet.has('access.profiles.manage')) {
+        const remainingAdmins = await countActiveAccessAdmins(ctx, { excludeUserId: id });
+        if (remainingAdmins < 1) {
+          throw Errors.conflict(
+            'Cannot delete the last active user who can manage users and profiles.',
+          );
+        }
+      }
+    }
+
+    const [{ projectLeadCnt } = { projectLeadCnt: 0 }] = await ctx.db
+      .select({ projectLeadCnt: count() })
+      .from(projects)
+      .where(eq(projects.leadUserId, id));
+    if (projectLeadCnt > 0) {
+      throw Errors.conflict('User is assigned as lead on billing projects and cannot be deleted.', {
+        billing_projects_as_lead: projectLeadCnt,
+      });
+    }
+
+    await ctx.sessionStore.revokeAllForUser(id);
+    await ctx.db.delete(users).where(eq(users.id, id));
+
+    await writeAuditLog(ctx.db, {
+      actorUserId: request.auth!.userId,
+      actorEmail: request.auth!.email,
+      action: 'user.deleted',
+      targetType: 'user',
+      targetId: id,
+      requestId: request.id,
+      ipAddress: request.ip,
+      beforeState: {
+        email: existing.email,
+        user_type: existing.userType,
+        profile_id: existing.profileId,
+        customer_id: existing.customerId,
+      },
+    });
+
     return { ok: true };
   });
 

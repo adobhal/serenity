@@ -156,6 +156,25 @@ Shared request/response shapes and permission codes live in `@whrep/contracts` a
 
 ---
 
+## Development harness (agents & contributors)
+
+Optimized for **small vertical slices** and **cheap verification** (see [`AGENTS.md`](./AGENTS.md) and [`docs/MODULE_MAP.md`](./docs/MODULE_MAP.md)).
+
+| Step | Action |
+| --- | --- |
+| 1 | Anchor work to [`specification.md`](./specification.md) + a row in [`docs/MODULE_MAP.md`](./docs/MODULE_MAP.md) (domain → API → UI → permissions). |
+| 2 | Implement contracts → DB migration (if needed) → API → OpenAPI → staff/portal UI → worker (if async). |
+| 3 | Verify with **`pnpm verify:quick`** (typecheck, lint, OpenAPI drift, unit tests — **no e2e**). |
+| 4 | Run **`pnpm e2e`** before merge when auth, routing, or portal/staff shell behavior changes. |
+
+```bash
+pnpm verify:quick    # same gates as scripts/verify-quick.sh
+```
+
+During iteration, prefer **`pnpm --filter @whrep/<package> test`** over full monorepo test runs.
+
+---
+
 ## Testing
 
 ### Unit and package tests
@@ -195,15 +214,25 @@ Current e2e coverage: portal login shell, authenticated customer portal login + 
 
 ---
 
-## Quality checks (same as CI)
+## Quality checks
+
+**Fast loop (most feature PRs):**
+
+```bash
+pnpm verify:quick
+```
+
+**Full CI parity (before merge to `main`):**
 
 ```bash
 pnpm typecheck
 pnpm lint
 pnpm format:check   # optional: pnpm format
+pnpm openapi:check
 pnpm build
 pnpm test
-pnpm test:coverage  # recommended before merging shared-logic changes
+pnpm test:coverage  # recommended when changing shared pure logic
+pnpm e2e            # Postgres + Redis; see Testing section
 ```
 
 ---
@@ -238,6 +267,7 @@ pnpm test:coverage  # recommended before merging shared-logic changes
 | [`SECURITY.md`](./SECURITY.md) | Vulnerability reporting & hardening |
 | [`CHANGELOG.md`](./CHANGELOG.md) | Release history |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Engineering architecture overview |
+| [`docs/MODULE_MAP.md`](./docs/MODULE_MAP.md) | Domain → API routes → UI pages → permissions (agent navigation) |
 | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) | Staging/production deployment |
 | [`docs/PRODUCTION_CONFIGURATION.md`](./docs/PRODUCTION_CONFIGURATION.md) | Production sizing, env config, security & monitoring blueprint |
 | [`docs/MIGRATION.md`](./docs/MIGRATION.md) | Legacy whrep-admin cutover |

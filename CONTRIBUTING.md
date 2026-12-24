@@ -29,6 +29,8 @@ See [`README.md`](./README.md) for URLs, seed admin credentials, and integration
 
 ## Making changes
 
+Find the right files by domain in [`docs/MODULE_MAP.md`](./docs/MODULE_MAP.md). After substantive edits, run **`pnpm verify:quick`** (typecheck, lint, OpenAPI check, unit tests). Agent-oriented workflow detail is in [`AGENTS.md`](./AGENTS.md).
+
 ### Where to put code
 
 | Change | Location |

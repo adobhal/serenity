@@ -11,6 +11,7 @@ import {
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
+import { parsePositiveIntId } from '../lib/params.js';
 import { buildPortalInboundWhere } from '../lib/portal-inbound-filters.js';
 import { requirePortalPermissions } from '../middleware/auth.js';
 
@@ -77,7 +78,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.inbounds.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select({
           id: appointments.id,
@@ -173,7 +174,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.outbounds.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select({
           id: outbounds.id,
@@ -203,7 +204,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.outbounds.download') },
     async (request, reply) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select()
         .from(outbounds)
@@ -284,7 +285,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.fba.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [rem] = await ctx.db
         .select({
           id: fbaRemovals.id,

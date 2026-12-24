@@ -11,7 +11,7 @@ export interface AuthContextValue {
   isLoading: boolean;
   hasPermission: (code: PermissionCode | string) => boolean;
   hasAnyPermission: (...codes: (PermissionCode | string)[]) => boolean;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<AuthMeResponse | null>;
   logout: () => Promise<void>;
 }
 
@@ -43,7 +43,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hasPermission: (code) => perms.has(code),
       hasAnyPermission: (...codes) => codes.some((c) => perms.has(c)),
       refresh: async () => {
-        await refetch();
+        const result = await refetch();
+        return result.data ?? null;
       },
       logout: async () => {
         try {
@@ -86,7 +87,7 @@ export function TestAuthProvider({
       isLoading,
       hasPermission: (code) => permSet.has(code),
       hasAnyPermission: (...codes) => codes.some((c) => permSet.has(c)),
-      refresh: async () => {},
+      refresh: async () => me ?? null,
       logout: async () => {},
     }),
     [isLoading, me, permSet],
@@ -149,10 +150,12 @@ export function NotFoundPage() {
 
 export function ProtectedRoute({
   permission,
+  anyPermissions,
   userType,
   children,
 }: {
   permission: PermissionCode;
+  anyPermissions?: readonly PermissionCode[];
   userType: 'staff' | 'customer';
   children: React.ReactNode;
 }) {
@@ -167,7 +170,11 @@ export function ProtectedRoute({
   if (!me) {
     return <Navigate to="/login" replace />;
   }
-  if (me.user.user_type !== userType || !hasPermission(permission)) {
+  const allowed =
+    anyPermissions && anyPermissions.length > 0
+      ? anyPermissions.some((p) => hasPermission(p))
+      : hasPermission(permission);
+  if (me.user.user_type !== userType || !allowed) {
     return <ForbiddenPage />;
   }
   return <>{children}</>;

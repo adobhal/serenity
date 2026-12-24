@@ -6,6 +6,9 @@ FROM base AS build
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* turbo.json tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/worker ./apps/worker
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/staff-web/package.json ./apps/staff-web/package.json
+COPY apps/customer-portal/package.json ./apps/customer-portal/package.json
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @whrep/worker... build
 

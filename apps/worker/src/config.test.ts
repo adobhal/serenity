@@ -25,6 +25,15 @@ describe('loadWorkerConfig', () => {
         S3_SECRET_ACCESS_KEY: 'real-secret',
       }),
     ).toThrow(/S3_ACCESS_KEY_ID/);
+    expect(() =>
+      loadWorkerConfig({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://prod/db',
+        REDIS_URL: 'redis://redis.prod.internal:6379',
+        S3_ACCESS_KEY_ID: 'AKIAEXAMPLE',
+        S3_SECRET_ACCESS_KEY: 'prod-secret-key',
+      }),
+    ).toThrow(/TLS.*authentication/i);
   });
 
   it('accepts valid production configuration', () => {

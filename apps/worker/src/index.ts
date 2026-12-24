@@ -18,7 +18,7 @@ import { runWmsEventConsumerLoop } from './jobs/wms-stream-consumer.js';
 async function main() {
   const config = loadWorkerConfig();
   const logger = pino({ level: config.NODE_ENV === 'production' ? 'info' : 'debug' });
-  const { db, pool } = createDb(config.DATABASE_URL);
+  const { db, pool } = createDb(config.DATABASE_URL, { poolMax: config.DATABASE_POOL_MAX });
 
   const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   const streamRedis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
@@ -133,7 +133,12 @@ async function main() {
 
   // Start high-throughput WMS event stream consumer loop
   const abortController = new AbortController();
-  const stream = new RedisEventStreamAdapter(streamRedis, config.EVENT_STREAM_KEY);
+  const stream = new RedisEventStreamAdapter(
+    streamRedis,
+    config.EVENT_STREAM_KEY,
+    1_000_000,
+    config.EVENT_STREAM_GROUP,
+  );
   const consumerPromise = runWmsEventConsumerLoop({
     db,
     stream,

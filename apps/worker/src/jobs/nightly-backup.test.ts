@@ -72,7 +72,15 @@ function createBackupMockDb() {
             innerJoin() {
               return {
                 orderBy() {
-                  return Promise.resolve(rows);
+                  return {
+                    limit() {
+                      return {
+                        offset() {
+                          return Promise.resolve(rows);
+                        },
+                      };
+                    },
+                  };
                 },
               };
             },

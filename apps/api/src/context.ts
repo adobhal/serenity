@@ -13,6 +13,8 @@ import type { PodStorage } from './lib/storage.js';
 export interface AppContext {
   config: AppConfig;
   db: Database;
+  /** Read-only queries (replica when `DATABASE_READ_URL` is configured). */
+  readDb: Database;
   pool: DatabasePool;
   redis: Redis | null;
   sessionStore: SessionStore;

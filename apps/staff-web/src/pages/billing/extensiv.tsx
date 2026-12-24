@@ -1,6 +1,30 @@
 import React from 'react';
 import { Button, Card, Form, Input, Space, message } from 'antd';
 import { api } from '@whrep/api-client';
+import { queueExportJob, shouldQueueAsyncExport } from '../../lib/async-export.js';
+
+function cleanExtensivPayload(vals: Record<string, unknown>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(vals)) {
+    if (key === 'warehouses' || key === 'statuses' || key === 'charge_ids') {
+      const arr = raw
+        ? String(raw)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      if (arr.length > 0) payload[key] = arr;
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) payload[key] = trimmed;
+    } else if (raw !== undefined && raw !== null) {
+      payload[key] = raw;
+    }
+  }
+  return payload;
+}
 
 // ======================== EXTENSIV CHARGES ========================
 export function ExtensivChargesPage() {
@@ -13,12 +37,22 @@ export function ExtensivChargesPage() {
         style={{ maxWidth: 680 }}
         onFinish={async (vals) => {
           try {
-            const payload = {
-              ...vals,
-              warehouses: vals.warehouses ? String(vals.warehouses).split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-              statuses: vals.statuses ? String(vals.statuses).split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-              charge_ids: vals.charge_ids ? String(vals.charge_ids).split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-            };
+            const payload = cleanExtensivPayload(vals);
+            const createdFrom = payload.created_from as string | undefined;
+            const createdTo = payload.created_to as string | undefined;
+            const confirmedFrom = payload.confirmed_from as string | undefined;
+            const confirmedTo = payload.confirmed_to as string | undefined;
+            const hasBoundedCreated = Boolean(createdFrom && createdTo);
+            const hasBoundedConfirmed = Boolean(confirmedFrom && confirmedTo);
+            const needsAsync =
+              (!hasBoundedCreated && !hasBoundedConfirmed) ||
+              (hasBoundedCreated && shouldQueueAsyncExport(createdFrom, createdTo)) ||
+              (hasBoundedConfirmed && shouldQueueAsyncExport(confirmedFrom, confirmedTo));
+
+            if (needsAsync) {
+              await queueExportJob('extensiv', payload);
+              return;
+            }
             await api.download('/extensiv/charges-csv', {
               method: 'POST',
               body: payload,

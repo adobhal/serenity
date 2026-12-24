@@ -7,7 +7,6 @@ const apiEnv = {
   DATABASE_URL: process.env.DATABASE_URL ?? 'postgres://whrep:whrep@localhost:5432/whrep',
   REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379',
   SESSION_SECRET: process.env.SESSION_SECRET ?? 'e2e-session-secret-minimum-32-characters',
-  CSRF_SECRET: process.env.CSRF_SECRET ?? 'e2e-csrf-secret-minimum-32-characters',
   COOKIE_SECURE: 'false',
   EMAIL_PROVIDER: 'noop',
   STAFF_APP_URL: 'http://127.0.0.1:5173',

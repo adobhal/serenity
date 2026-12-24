@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, Descriptions, Form, Input, Modal, Select, Space, Switch, Table, message } from 'antd';
+import { Button, Card, Descriptions, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, message } from 'antd';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, useAuth } from '@whrep/ui';
@@ -22,13 +22,23 @@ interface CustomerRow {
 
 export function CustomersListPage() {
   const { hasPermission } = useAuth();
+  const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? 'active';
   const q = params.get('q') ?? '';
+  const page = Number(params.get('page') ?? 1);
   const { data, isLoading } = useQuery({
-    queryKey: ['customers', status, q],
-    queryFn: () => api.get<ListResponse<CustomerRow>>('/customers', { status, q: q || undefined }),
+    queryKey: ['customers', status, q, page],
+    queryFn: () => api.get<ListResponse<CustomerRow>>('/customers', { status, q: q || undefined, page }),
   });
+
+  const setParam = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    if (k !== 'page') next.set('page', '1');
+    setParams(next);
+  };
 
   return (
     <Card
@@ -44,7 +54,7 @@ export function CustomersListPage() {
       <Space className="whrep-mb-16">
         <Select
           value={status}
-          onChange={(v) => setParams({ status: v, q })}
+          onChange={(v) => setParam('status', v)}
           style={{ width: 130 }}
           options={[
             { label: 'Active', value: 'active' },
@@ -52,12 +62,18 @@ export function CustomersListPage() {
             { label: 'All', value: 'all' },
           ]}
         />
-        <Input.Search placeholder="Search customer name" defaultValue={q} onSearch={(v) => setParams({ status, q: v })} allowClear />
+        <Input.Search placeholder="Search customer name" defaultValue={q} onSearch={(v) => setParam('q', v)} allowClear />
       </Space>
       <Table
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items ?? []}
+        pagination={{
+          current: data?.pagination.page ?? 1,
+          pageSize: data?.pagination.page_size ?? 50,
+          total: data?.pagination.total_items ?? 0,
+          onChange: (p) => setParam('page', String(p)),
+        }}
         columns={[
           { title: 'Name', dataIndex: 'name' },
           { title: 'Operations Email', dataIndex: 'operations_email' },
@@ -70,6 +86,24 @@ export function CustomersListPage() {
               <Space>
                 <Link to={`/customers/view/${r.id}`}>View</Link>
                 {hasPermission('customers.manage') && <Link to={`/customers/edit/${r.id}`}>Edit</Link>}
+                {hasPermission('customers.manage') && (
+                  <Popconfirm
+                    title="Delete this customer?"
+                    onConfirm={async () => {
+                      try {
+                        await api.delete(`/customers/${r.id}`);
+                        message.success('Customer deleted.');
+                        qc.invalidateQueries({ queryKey: ['customers'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Cannot delete customer.');
+                      }
+                    }}
+                  >
+                    <Button size="small" type="link" danger>
+                      Delete
+                    </Button>
+                  </Popconfirm>
+                )}
               </Space>
             ),
           },
@@ -88,6 +122,7 @@ export function CustomerFormPage({ mode }: { mode: 'create' | 'edit' }) {
     queryKey: ['bill-customers'],
     enabled: hasPermission('bill.catalog.read'),
     queryFn: () => api.get<{ items: Array<{ id: string; name: string }> }>('/bill/customers'),
+    staleTime: 10 * 60_000,
   });
   const { data: existing, isLoading } = useQuery({
     queryKey: ['customer', id],
@@ -219,8 +254,13 @@ export function CustomerViewPage() {
                     <Button
                       size="small"
                       onClick={async () => {
-                        await api.patch(`/customers/${id}/portal-users/${u.id}`, { is_active: !u.is_active });
-                        qc.invalidateQueries({ queryKey: ['customer', id] });
+                        try {
+                          await api.patch(`/customers/${id}/portal-users/${u.id}`, { is_active: !u.is_active });
+                          message.success(`Portal user ${u.is_active ? 'deactivated' : 'activated'}.`);
+                          qc.invalidateQueries({ queryKey: ['customer', id] });
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : 'Failed to update portal user.');
+                        }
                       }}
                     >
                       {u.is_active ? 'Deactivate' : 'Activate'}
@@ -229,8 +269,12 @@ export function CustomerViewPage() {
                       <Button
                         size="small"
                         onClick={async () => {
-                          await api.post(`/customers/${id}/portal-users/${u.id}/invite`);
-                          message.success('Invite sent.');
+                          try {
+                            await api.post(`/customers/${id}/portal-users/${u.id}/invite`);
+                            message.success('Invite sent.');
+                          } catch (err) {
+                            message.error(err instanceof Error ? err.message : 'Failed to resend invite.');
+                          }
                         }}
                       >
                         Resend Invite
@@ -248,11 +292,15 @@ export function CustomerViewPage() {
           form={portalForm}
           layout="vertical"
           onFinish={async (vals) => {
-            await api.post(`/customers/${id}/portal-users`, vals);
-            message.success('Portal user created and invite sent.');
-            setAddOpen(false);
-            portalForm.resetFields();
-            qc.invalidateQueries({ queryKey: ['customer', id] });
+            try {
+              await api.post(`/customers/${id}/portal-users`, vals);
+              message.success('Portal user created and invite sent.');
+              setAddOpen(false);
+              portalForm.resetFields();
+              qc.invalidateQueries({ queryKey: ['customer', id] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to add portal user.');
+            }
           }}
         >
           <Form.Item name="first_name" label="First Name" rules={[{ required: true }]}><Input /></Form.Item>

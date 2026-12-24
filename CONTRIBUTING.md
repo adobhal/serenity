@@ -77,7 +77,6 @@ Optional but recommended:
 ```bash
 RUN_DB_SMOKE=1 DATABASE_URL=postgres://whrep:whrep@localhost:5432/whrep \
   SESSION_SECRET=dev-only-change-in-production-min-32-chars \
-  CSRF_SECRET=dev-only-csrf-secret-change-in-production \
   pnpm --filter @whrep/api test src/routes/smoke.integration.test.ts
 
 pnpm e2e:install

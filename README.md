@@ -239,6 +239,7 @@ pnpm test:coverage  # recommended before merging shared-logic changes
 | [`CHANGELOG.md`](./CHANGELOG.md) | Release history |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Engineering architecture overview |
 | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) | Staging/production deployment |
+| [`docs/PRODUCTION_CONFIGURATION.md`](./docs/PRODUCTION_CONFIGURATION.md) | Production sizing, env config, security & monitoring blueprint |
 | [`docs/MIGRATION.md`](./docs/MIGRATION.md) | Legacy whrep-admin cutover |
 | [`AGENTS.md`](./AGENTS.md) | Automation agent guide |
 | [`.env.example`](./.env.example) | Configuration keys & local defaults |

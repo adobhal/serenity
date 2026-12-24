@@ -1,6 +1,6 @@
 # Deployment
 
-How to run Serenity in **staging** and **production**. Local development is documented in [`README.md`](../README.md).
+How to run Serenity in **staging** and **production**. Local development is documented in [`README.md`](../README.md). For recommended production sizing, startup-enforced variables, security headers, and alerting thresholds, see [`docs/PRODUCTION_CONFIGURATION.md`](./PRODUCTION_CONFIGURATION.md).
 
 ## Topology
 

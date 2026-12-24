@@ -6,15 +6,16 @@ import {
 import { eq, isNotNull } from 'drizzle-orm';
 import type { Database } from '@whrep/db';
 import { jobRuns, outbounds } from '@whrep/db';
+import { loadWorkerConfig, type WorkerConfig } from '../config.js';
 
-function createS3Client(): S3Client {
+function createS3Client(config: WorkerConfig): S3Client {
   return new S3Client({
-    region: process.env.S3_REGION ?? 'us-east-1',
-    endpoint: process.env.S3_ENDPOINT || undefined,
-    forcePathStyle: process.env.S3_FORCE_PATH_STYLE !== 'false',
+    region: config.S3_REGION,
+    endpoint: config.S3_ENDPOINT || undefined,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
     credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? 'minioadmin',
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? 'minioadmin',
+      accessKeyId: config.S3_ACCESS_KEY_ID,
+      secretAccessKey: config.S3_SECRET_ACCESS_KEY,
     },
   });
 }
@@ -41,10 +42,13 @@ async function listPodKeys(client: S3Client, bucket: string, prefix: string): Pr
 /**
  * Section 17.1: periodic orphan POD cleanup — remove object-storage files not referenced by outbounds.delivery_storage_key.
  */
-export async function runOrphanPodCleanupJob(db: Database): Promise<{ scanned: number; deleted: number }> {
-  const bucket = process.env.S3_BUCKET ?? 'whrep-pod';
+export async function runOrphanPodCleanupJob(
+  db: Database,
+  config: WorkerConfig = loadWorkerConfig(),
+): Promise<{ scanned: number; deleted: number }> {
+  const bucket = config.S3_BUCKET;
   const prefix = 'customers/';
-  const client = createS3Client();
+  const client = createS3Client(config);
 
   const [run] = await db
     .insert(jobRuns)

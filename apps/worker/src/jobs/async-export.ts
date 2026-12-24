@@ -9,26 +9,32 @@ import {
 } from '@whrep/contracts';
 import type { Database } from '@whrep/db';
 import { appointments, customers, jobRuns, outbounds } from '@whrep/db';
+import { loadWorkerConfig, type WorkerConfig } from '../config.js';
+import { resolveExportWarehouseIds } from './export-warehouse-scope.js';
 
-function s3FromEnv(): S3Client {
+function s3FromConfig(config: WorkerConfig): S3Client {
   return new S3Client({
-    endpoint: process.env.S3_ENDPOINT,
-    region: process.env.S3_REGION ?? 'us-east-1',
+    endpoint: config.S3_ENDPOINT || undefined,
+    region: config.S3_REGION,
     credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? 'minioadmin',
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? 'minioadmin',
+      accessKeyId: config.S3_ACCESS_KEY_ID,
+      secretAccessKey: config.S3_SECRET_ACCESS_KEY,
     },
-    forcePathStyle: process.env.S3_FORCE_PATH_STYLE !== 'false',
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
   });
 }
 
-async function putExportCsv(jobRunId: number, csv: string, filename: string): Promise<string> {
-  const bucket = process.env.S3_BUCKET ?? 'whrep-pod';
+async function putExportCsv(
+  jobRunId: number,
+  csv: string,
+  filename: string,
+  config: WorkerConfig,
+): Promise<string> {
   const key = `exports/job-${jobRunId}/${filename}`;
-  const client = s3FromEnv();
+  const client = s3FromConfig(config);
   await client.send(
     new PutObjectCommand({
-      Bucket: bucket,
+      Bucket: config.S3_BUCKET,
       Key: key,
       Body: Buffer.from(csv, 'utf8'),
       ContentType: 'text/csv; charset=utf-8',
@@ -43,15 +49,10 @@ function warehouseScopeCondition(
     | typeof appointments.warehouseId
     | typeof outbounds.warehouseId,
 ) {
-  const allowed = filters.allowed_warehouse_ids;
-  if (Array.isArray(allowed) && allowed.length > 0) {
-    const ids = allowed.map((v) => Number(v)).filter((n) => Number.isFinite(n));
-    if (ids.length === 0) return sql`FALSE`;
-    return inArray(column, ids);
-  }
-  if (filters.warehouse_id) {
-    return eq(column, Number(filters.warehouse_id));
-  }
+  const scope = resolveExportWarehouseIds(filters);
+  if (scope.mode === 'none') return sql`FALSE`;
+  if (scope.mode === 'single') return eq(column, scope.ids[0]!);
+  if (scope.mode === 'list') return inArray(column, scope.ids);
   return undefined;
 }
 
@@ -66,7 +67,6 @@ function inboundWhere(filters: Record<string, unknown>) {
   if (typeof filters.date_to === 'string') conditions.push(lte(appointments.date, filters.date_to));
   const whCond = warehouseScopeCondition(filters, appointments.warehouseId);
   if (whCond) conditions.push(whCond);
-  else if (Array.isArray(filters.allowed_warehouse_ids)) conditions.push(sql`FALSE`);
   if (typeof filters.q === 'string' && filters.q.trim()) {
     const pattern = `%${filters.q.trim()}%`;
     conditions.push(
@@ -88,7 +88,6 @@ function outboundWhere(filters: Record<string, unknown>) {
   if (typeof filters.date_to === 'string') conditions.push(lte(outbounds.pickUpDate, filters.date_to));
   const whCond = warehouseScopeCondition(filters, outbounds.warehouseId);
   if (whCond) conditions.push(whCond);
-  else if (Array.isArray(filters.allowed_warehouse_ids)) conditions.push(sql`FALSE`);
   if (typeof filters.q === 'string' && filters.q.trim()) {
     const pattern = `%${filters.q.trim()}%`;
     conditions.push(
@@ -103,6 +102,7 @@ export async function runAsyncExportInbounds(
   jobRunId: number,
   filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
 
@@ -169,7 +169,7 @@ export async function runAsyncExportInbounds(
     ),
   );
   const csv = header + lines.join('');
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)
@@ -187,6 +187,7 @@ export async function runAsyncExportOutbounds(
   jobRunId: number,
   filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
 
@@ -228,7 +229,7 @@ export async function runAsyncExportOutbounds(
     ),
   );
   const csv = header + lines.join('');
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)
@@ -247,14 +248,14 @@ function dateOnlyToEpochMs(date: string, timeZone: string, endOfDay: boolean): n
   return d.getTime();
 }
 
-async function extensivBearerToken(): Promise<string> {
-  const orgKey = process.env.EXTENSIV_ORG_KEY ?? '';
-  const clientId = process.env.EXTENSIV_CLIENT_ID ?? '';
-  const clientSecret = process.env.EXTENSIV_CLIENT_SECRET ?? '';
+async function extensivBearerToken(config: WorkerConfig): Promise<string> {
+  const orgKey = config.EXTENSIV_ORG_KEY;
+  const clientId = config.EXTENSIV_CLIENT_ID;
+  const clientSecret = config.EXTENSIV_CLIENT_SECRET;
   if (!orgKey || !clientId || !clientSecret) {
     throw new Error('Extensiv credentials are not configured.');
   }
-  const authUrl = process.env.EXTENSIV_AUTH_URL ?? 'https://secure-wms.com';
+  const authUrl = config.EXTENSIV_AUTH_URL;
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
   const tokenRes = await fetch(`${authUrl}/auth/token?orgkey=${encodeURIComponent(orgKey)}`, {
     method: 'POST',
@@ -273,12 +274,13 @@ export async function runAsyncExportExtensiv(
   jobRunId: number,
   filters: Record<string, unknown>,
   filename: string,
+  config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
 
-  const token = await extensivBearerToken();
-  const tz = process.env.APP_TIMEZONE ?? 'America/Los_Angeles';
-  const apiUrl = process.env.EXTENSIV_API_URL ?? 'https://secure-wms.com';
+  const token = await extensivBearerToken(config);
+  const tz = config.APP_TIMEZONE;
+  const apiUrl = config.EXTENSIV_API_URL;
   const payload: Record<string, unknown> = {
     warehouses: filters.warehouses,
     transactionType: filters.transaction_type,
@@ -318,7 +320,7 @@ export async function runAsyncExportExtensiv(
     throw new Error(`Extensiv export failed (${res.status})`);
   }
   const csv = await res.text();
-  const storageKey = await putExportCsv(jobRunId, csv, filename);
+  const storageKey = await putExportCsv(jobRunId, csv, filename, config);
   const [run] = await db.select().from(jobRuns).where(eq(jobRuns.id, jobRunId)).limit(1);
   await db
     .update(jobRuns)

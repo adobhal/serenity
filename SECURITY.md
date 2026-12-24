@@ -35,15 +35,15 @@ This platform processes **operational and customer business data**. Contributors
 ## Design assumptions (for reviewers)
 
 - **Sessions** live in Redis; browsers use `httpOnly` cookies and **CSRF** on state-changing API calls.
-- **Staff** and **portal** apps use **separate hostnames** and same-origin `/api` proxies so cookies do not cross apps.
-- **Passwords**: Argon2id for new hashes; legacy Django `pbkdf2_sha256` verified on login then rehashed.
-- **RBAC**: Fine-grained permission codes enforced server-side; warehouse scope applied on data routes.
+- **Staff** and **portal** apps use **separate hostnames** and same-origin `/api` proxies setting `X-App-Surface` (which takes precedence over request-body surface hints on login) so cookies and sessions do not cross apps.
+- **Passwords**: Argon2id for new hashes; legacy Django `pbkdf2_sha256` verified on login then rehashed; password verification runs before surface/tenant checks to avoid user-type enumeration.
+- **RBAC**: Fine-grained permission codes enforced server-side; warehouse scope applied on data routes and intersected on async worker exports.
 - **Files**: Proof-of-delivery objects in private S3-compatible storage; downloads require authorization.
 - **Integrations**: Bill.com, Extensiv, Mailgun, Google token verification, and machine **API keys** are server-side only.
 
 ## Dependency hygiene
 
-- CI runs `pnpm install --frozen-lockfile`.
+- CI and production Dockerfiles (`infra/Dockerfile.*`) strictly enforce `pnpm install --frozen-lockfile`.
 - [Dependabot](.github/dependabot.yml) proposes dependency updates; review release notes for supply-chain risk.
 - Run `pnpm test` and targeted e2e after major dependency bumps.
 

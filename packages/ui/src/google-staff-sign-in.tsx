@@ -38,6 +38,10 @@ export function GoogleStaffSignIn({
   onError: (message: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const onSuccessRef = useRef(onSuccess);
+  const onErrorRef = useRef(onError);
+  onSuccessRef.current = onSuccess;
+  onErrorRef.current = onError;
   const [scriptFailed, setScriptFailed] = useState(false);
 
   useEffect(() => {
@@ -59,9 +63,15 @@ export function GoogleStaffSignIn({
               { 'X-App-Surface': 'staff' },
             );
             if (res.csrf_token) setCsrfToken(res.csrf_token);
-            onSuccess();
+            onSuccessRef.current();
           } catch (err) {
-            onError(err instanceof ApiClientError ? err.message : err instanceof Error ? err.message : 'Google sign-in failed.');
+            onErrorRef.current(
+              err instanceof ApiClientError
+                ? err.message
+                : err instanceof Error
+                  ? err.message
+                  : 'Google sign-in failed.',
+            );
           }
         },
       });
@@ -92,7 +102,7 @@ export function GoogleStaffSignIn({
     return () => {
       cancelled = true;
     };
-  }, [clientId, hostedDomain, onError, onSuccess]);
+  }, [clientId, hostedDomain]);
 
   if (!clientId) {
     return (

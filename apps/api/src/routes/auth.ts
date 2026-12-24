@@ -111,10 +111,27 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       throw Errors.unauthorized('Invalid email or password.');
     }
 
-    const headerSurface = request.headers['x-app-surface'];
-    const requestedSurface =
-      body.app_surface ??
-      (headerSurface === 'staff' || headerSurface === 'portal' ? headerSurface : undefined);
+    const check = await verifyPassword(user.passwordHash, body.password);
+    if (!check.valid) {
+      await writeAuditLog(ctx.db, {
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'auth.login.failed',
+        targetType: 'user',
+        targetId: user.id,
+        requestId: request.id,
+        ipAddress: request.ip,
+      });
+      throw Errors.unauthorized('Invalid email or password.');
+    }
+
+    const rawHeaderSurface = request.headers['x-app-surface'];
+    const headerSurface =
+      rawHeaderSurface === 'staff' || rawHeaderSurface === 'portal' ? rawHeaderSurface : undefined;
+    if (headerSurface && body.app_surface && body.app_surface !== headerSurface) {
+      throw Errors.forbidden('Requested app surface does not match this host.');
+    }
+    const requestedSurface = headerSurface ?? body.app_surface;
     if (requestedSurface === 'staff' && user.userType !== 'staff') {
       throw Errors.forbidden('Customer accounts must sign in through the customer portal.');
     }
@@ -134,20 +151,6 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       if (!cust || cust.status !== 'active') {
         throw Errors.forbidden('Your customer account is inactive. Please contact support.');
       }
-    }
-
-    const check = await verifyPassword(user.passwordHash, body.password);
-    if (!check.valid) {
-      await writeAuditLog(ctx.db, {
-        actorUserId: user.id,
-        actorEmail: user.email,
-        action: 'auth.login.failed',
-        targetType: 'user',
-        targetId: user.id,
-        requestId: request.id,
-        ipAddress: request.ip,
-      });
-      throw Errors.unauthorized('Invalid email or password.');
     }
 
     // Rehash legacy Django pbkdf2_sha256 passwords to Argon2id on first login

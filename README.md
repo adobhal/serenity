@@ -110,6 +110,12 @@ Override with `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` before seeding.
 
 The seed also synchronizes the **permission catalog**, five **system profiles** (`Operations Admin`, `Warehouse Operator`, `Billing Specialist`, `Read-only Staff`, `Customer Viewer`), and default **billing categories**. Warehouses are dynamic (never hardcoded); set comma-separated `SEED_WAREHOUSES` if you want initial warehouses seeded automatically, or create them in the Staff app.
 
+To populate realistic local **sample data and demo users** across all profiles, warehouse scopes, and customer portal accounts (idempotent):
+
+```bash
+pnpm db:seed:sample
+```
+
 ### 4. Optional: legacy data import
 
 ```bash

@@ -8,6 +8,7 @@ import { createEmailSender } from './lib/email.js';
 import { LiveExtensivClient } from './lib/extensiv-client.js';
 import { DefaultGoogleTokenVerifier } from './lib/google-auth.js';
 import { RedisRateLimiter } from './lib/rate-limit.js';
+import { closeScheduledQueue } from './lib/scheduled-queue.js';
 import { RedisSessionStore } from './lib/sessions.js';
 import { S3PodStorage } from './lib/storage.js';
 
@@ -33,6 +34,7 @@ async function main() {
 
   const shutdown = async () => {
     await app.close();
+    await closeScheduledQueue();
     await redis.quit().catch(() => undefined);
     await pool.end().catch(() => undefined);
     process.exit(0);

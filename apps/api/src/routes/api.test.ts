@@ -16,6 +16,7 @@ import type { AppContext } from '../context.js';
 import { InMemoryBillClient } from '../lib/bill-client.js';
 import { InMemoryEmailSender } from '../lib/email.js';
 import { DefaultGoogleTokenVerifier } from '../lib/google-auth.js';
+import { hashPassword } from '../lib/password.js';
 import { InMemoryRateLimiter } from '../lib/rate-limit.js';
 import { InMemorySessionStore } from '../lib/sessions.js';
 import { InMemoryPodStorage } from '../lib/storage.js';
@@ -23,6 +24,7 @@ import { InMemoryPodStorage } from '../lib/storage.js';
 interface MockUserRecord {
   id: number;
   email: string;
+  passwordHash?: string;
   firstName: string;
   lastName: string;
   userType: 'staff' | 'customer';
@@ -149,6 +151,24 @@ function createMockDb() {
           },
         };
       },
+      insert() {
+        return {
+          values() {
+            return Promise.resolve([]);
+          },
+        };
+      },
+      update() {
+        return {
+          set() {
+            return {
+              where() {
+                return Promise.resolve([]);
+              },
+            };
+          },
+        };
+      },
     },
   };
 }
@@ -159,6 +179,10 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
   const mockDb = createMockDb();
 
   beforeAll(async () => {
+    const testHash = await hashPassword('ValidPass#2026');
+    for (const u of mockUsers) {
+      u.passwordHash = testHash;
+    }
     const config = loadConfig({ NODE_ENV: 'test', COOKIE_SECURE: 'false' });
     const ctx: AppContext = {
       config,
@@ -363,5 +387,46 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
         href: expect.stringMatching(/^\//),
       });
     }
+  });
+
+  it('verifies password before surface check and prevents body.app_surface from overriding X-App-Surface', async () => {
+    mockDb.setActiveUserId(1); // staff admin
+
+    // Wrong password on portal surface must return 401 (no staff vs customer enumeration)
+    const wrongPass = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'WrongPassword#99' },
+    });
+    expect(wrongPass.statusCode).toBe(401);
+
+    // Valid password on portal host cannot spoof body.app_surface='staff'
+    const spoofed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026', app_surface: 'staff' },
+    });
+    expect(spoofed.statusCode).toBe(403);
+
+    // Valid password for staff on portal host is rejected
+    const wrongSurface = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'portal' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026' },
+    });
+    expect(wrongSurface.statusCode).toBe(403);
+
+    // Valid password for staff on staff host succeeds
+    const validStaff = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-app-surface': 'staff' },
+      payload: { email: 'admin@whrep.test', password: 'ValidPass#2026' },
+    });
+    expect(validStaff.statusCode).toBe(200);
+    expect(validStaff.json().user_type).toBe('staff');
   });
 });

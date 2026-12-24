@@ -8,7 +8,7 @@ export default async function globalSetup(): Promise<void> {
 
   try {
     execSync('pnpm db:migrate', { cwd: root, env, stdio: 'inherit' });
-    execSync('pnpm db:seed', { cwd: root, env, stdio: 'inherit' });
+    execSync('pnpm db:seed:sample', { cwd: root, env, stdio: 'inherit' });
   } catch (err) {
     const msg =
       '[e2e] Database migrate/seed failed. Start Postgres (see docker compose) and set DATABASE_URL.';

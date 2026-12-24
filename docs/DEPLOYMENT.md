@@ -70,7 +70,7 @@ Typical flow: CI builds images → push to registry → deploy API + worker + we
 
 ## Required environment variables
 
-Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=production`, `apps/api/src/config.ts` refuses to start if `SESSION_SECRET`, `CSRF_SECRET` (missing or prefixed with `dev-only`), `DATABASE_URL`, or `REDIS_URL` are missing. Production-critical keys:
+Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=production`, `apps/api/src/config.ts` refuses to start if `SESSION_SECRET`, `CSRF_SECRET` (missing or prefixed with `dev-only`), `DATABASE_URL`, or `REDIS_URL` are missing, and `apps/worker/src/config.ts` refuses to start if `DATABASE_URL`, `REDIS_URL`, or non-default `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (`minioadmin`) are missing. Production-critical keys:
 
 | Variable | Notes |
 | --- | --- |

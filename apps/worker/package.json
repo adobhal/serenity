@@ -17,7 +17,7 @@
     "@whrep/db": "workspace:*",
     "@whrep/events": "workspace:*",
     "bullmq": "^5.45.1",
-    "drizzle-orm": "^0.41.0",
+    "drizzle-orm": "^0.45.4",
     "ioredis": "^5.6.0",
     "pino": "^9.6.0",
     "zod": "^3.24.2"

@@ -28,7 +28,7 @@
     "fastify": "^5.2.2",
     "google-auth-library": "^9.15.1",
     "ioredis": "^5.6.0",
-    "nodemailer": "^6.10.1",
+    "nodemailer": "^10.6.10",
     "pg": "^8.14.1",
     "pino": "^9.6.0",
     "zod": "^3.24.2",

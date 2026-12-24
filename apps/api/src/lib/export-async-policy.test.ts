@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   EXPORT_ASYNC_MIN_RANGE_DAYS,
+  SYNC_EXPORT_MAX_ROWS,
   countDaysInclusive,
+  shouldForceAsyncExport,
   shouldUseAsyncExport,
 } from './export-async-policy.js';
 
@@ -22,5 +24,12 @@ describe('export async policy', () => {
     expect(countDaysInclusive(from, to)!).toBeGreaterThan(EXPORT_ASYNC_MIN_RANGE_DAYS);
     expect(shouldUseAsyncExport(from, to, false)).toBe(true);
     expect(shouldUseAsyncExport('2026-01-01', '2026-01-15', false)).toBe(false);
+  });
+
+  it('forces async for unbounded list views and exposes sync row cap', () => {
+    expect(shouldForceAsyncExport(undefined, undefined, 'all')).toBe(true);
+    expect(shouldForceAsyncExport('2026-01-01', '2026-01-31', 'today')).toBe(false);
+    expect(shouldForceAsyncExport(undefined, undefined, 'today')).toBe(false);
+    expect(SYNC_EXPORT_MAX_ROWS).toBeGreaterThan(1000);
   });
 });

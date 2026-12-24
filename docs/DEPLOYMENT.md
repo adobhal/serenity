@@ -80,6 +80,9 @@ Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=product
 | `COOKIE_SECURE` | `true` when served over HTTPS (switches cookie name to `__Host-whrep_sid`) |
 | `TRUST_PROXY` | Number of reverse-proxy hops for `X-Forwarded-For` (typically `1` behind nginx) |
 | `DATABASE_URL` | PostgreSQL connection string |
+| `DATABASE_POOL_MAX` | API primary pool size (default 20) |
+| `DATABASE_READ_URL` | Optional read replica; when set, lookup list + operations summary use `readDb` |
+| `DATABASE_READ_POOL_MAX` | Read pool size when `DATABASE_READ_URL` is set (default 20) |
 | `REDIS_URL` | Required for sessions, rate limits, BullMQ, and Redis Streams; production must use authenticated remote Redis (not default localhost) |
 | `STAFF_APP_URL` / `PORTAL_APP_URL` | Canonical browser origins (invite/reset links) |
 | `S3_*` | Bucket, region, credentials, `S3_FORCE_PATH_STYLE` (`true` for MinIO/R2 path-style) |

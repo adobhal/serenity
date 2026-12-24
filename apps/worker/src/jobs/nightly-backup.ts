@@ -60,39 +60,9 @@ export class LiveDropboxUploader implements DropboxUploader {
   }
 }
 
-/**
- * Generates exact nightly CSVs per Section 7.12:
- * Semicolon-separated, double-quoted, CRLF, "N/A" for empty values.
- * Inbound includes Status (no Pallets), stored codes for loading/load_type.
- * Outbound includes Delivery (storage_key or "N/A").
- */
-export async function generateNightlyBackupCsvs(db: Database): Promise<{
-  inboundsCsv: string;
-  outboundsCsv: string;
-  inboundCount: number;
-  outboundCount: number;
-}> {
-  const inboundRows = await db
-    .select({
-      date: appointments.date,
-      startTime: appointments.startTime,
-      endTime: appointments.endTime,
-      customerName: customers.name,
-      po: appointments.po,
-      carrier: appointments.carrier,
-      container: appointments.container,
-      containerSize: appointments.containerSize,
-      loadNumber: appointments.loadNumber,
-      loading: appointments.loading,
-      loadType: appointments.loadType,
-      door: appointments.door,
-      notes: appointments.notes,
-      status: appointments.status,
-    })
-    .from(appointments)
-    .innerJoin(customers, eq(appointments.customerId, customers.id))
-    .orderBy(asc(appointments.date), asc(appointments.startTime));
+const BACKUP_PAGE_SIZE = 2_000;
 
+async function pagedInboundCsv(db: Database): Promise<{ csv: string; count: number }> {
   const inboundHeader = formatNightlyCsvRow([
     'Date',
     'Start Time',
@@ -109,10 +79,35 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
     'Notes',
     'Status',
   ]);
-  const inboundsCsv =
-    inboundHeader +
-    inboundRows
-      .map((r) =>
+  const parts: string[] = [inboundHeader];
+  let offset = 0;
+  let count = 0;
+  for (;;) {
+    const chunk = await db
+      .select({
+        date: appointments.date,
+        startTime: appointments.startTime,
+        endTime: appointments.endTime,
+        customerName: customers.name,
+        po: appointments.po,
+        carrier: appointments.carrier,
+        container: appointments.container,
+        containerSize: appointments.containerSize,
+        loadNumber: appointments.loadNumber,
+        loading: appointments.loading,
+        loadType: appointments.loadType,
+        door: appointments.door,
+        notes: appointments.notes,
+        status: appointments.status,
+      })
+      .from(appointments)
+      .innerJoin(customers, eq(appointments.customerId, customers.id))
+      .orderBy(asc(appointments.date), asc(appointments.startTime))
+      .limit(BACKUP_PAGE_SIZE)
+      .offset(offset);
+    if (chunk.length === 0) break;
+    for (const r of chunk) {
+      parts.push(
         formatNightlyCsvRow([
           r.date,
           r.startTime,
@@ -129,26 +124,16 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
           r.notes,
           r.status,
         ]),
-      )
-      .join('');
+      );
+      count += 1;
+    }
+    offset += chunk.length;
+    if (chunk.length < BACKUP_PAGE_SIZE) break;
+  }
+  return { csv: parts.join(''), count };
+}
 
-  const outboundRows = await db
-    .select({
-      fbaId: outbounds.fbaId,
-      arn: outbounds.arn,
-      pickDoneDate: outbounds.pickDoneDate,
-      pickUpDate: outbounds.pickUpDate,
-      customerName: customers.name,
-      carrier: outbounds.carrier,
-      pallets: outbounds.pallets,
-      status: outbounds.status,
-      notes: outbounds.notes,
-      deliveryStorageKey: outbounds.deliveryStorageKey,
-    })
-    .from(outbounds)
-    .innerJoin(customers, eq(outbounds.customerId, customers.id))
-    .orderBy(desc(outbounds.pickUpDate), desc(outbounds.id));
-
+async function pagedOutboundCsv(db: Database): Promise<{ csv: string; count: number }> {
   const outboundHeader = formatNightlyCsvRow([
     'FBA ID',
     'ARN Number',
@@ -161,10 +146,31 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
     'Notes',
     'Has POD',
   ]);
-  const outboundsCsv =
-    outboundHeader +
-    outboundRows
-      .map((r) =>
+  const parts: string[] = [outboundHeader];
+  let offset = 0;
+  let count = 0;
+  for (;;) {
+    const chunk = await db
+      .select({
+        fbaId: outbounds.fbaId,
+        arn: outbounds.arn,
+        pickDoneDate: outbounds.pickDoneDate,
+        pickUpDate: outbounds.pickUpDate,
+        customerName: customers.name,
+        carrier: outbounds.carrier,
+        pallets: outbounds.pallets,
+        status: outbounds.status,
+        notes: outbounds.notes,
+        deliveryStorageKey: outbounds.deliveryStorageKey,
+      })
+      .from(outbounds)
+      .innerJoin(customers, eq(outbounds.customerId, customers.id))
+      .orderBy(desc(outbounds.pickUpDate), desc(outbounds.id))
+      .limit(BACKUP_PAGE_SIZE)
+      .offset(offset);
+    if (chunk.length === 0) break;
+    for (const r of chunk) {
+      parts.push(
         formatNightlyCsvRow([
           r.fbaId,
           r.arn,
@@ -177,14 +183,33 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
           r.notes,
           r.deliveryStorageKey ? 'Yes' : 'No',
         ]),
-      )
-      .join('');
+      );
+      count += 1;
+    }
+    offset += chunk.length;
+    if (chunk.length < BACKUP_PAGE_SIZE) break;
+  }
+  return { csv: parts.join(''), count };
+}
 
+/**
+ * Generates exact nightly CSVs per Section 7.12:
+ * Semicolon-separated, double-quoted, CRLF, "N/A" for empty values.
+ * Inbound includes Status (no Pallets), stored codes for loading/load_type.
+ * Outbound includes Delivery (storage_key or "N/A").
+ */
+export async function generateNightlyBackupCsvs(db: Database): Promise<{
+  inboundsCsv: string;
+  outboundsCsv: string;
+  inboundCount: number;
+  outboundCount: number;
+}> {
+  const [inbound, outbound] = await Promise.all([pagedInboundCsv(db), pagedOutboundCsv(db)]);
   return {
-    inboundsCsv,
-    outboundsCsv,
-    inboundCount: inboundRows.length,
-    outboundCount: outboundRows.length,
+    inboundsCsv: inbound.csv,
+    outboundsCsv: outbound.csv,
+    inboundCount: inbound.count,
+    outboundCount: outbound.count,
   };
 }
 

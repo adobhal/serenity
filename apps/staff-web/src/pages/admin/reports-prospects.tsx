@@ -78,7 +78,7 @@ export function ReportsPage() {
                 date_to: dateTo || undefined,
                 warehouse_id: warehouseId || undefined,
               };
-              if (shouldQueueAsyncExport(dateFrom, dateTo)) {
+              if (shouldQueueAsyncExport(dateFrom, dateTo, false, 'all')) {
                 await queueExportJob('inbounds', filters);
                 return;
               }

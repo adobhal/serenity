@@ -265,6 +265,7 @@ export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { data: billCustomers } = useQuery({
     queryKey: ['bill-customers'],
     queryFn: () => api.get<{ items: BillCustomer[] }>('/bill/customers'),
+    staleTime: 10 * 60_000,
   });
   const { data: billItems, refetch: refetchItems } = useQuery({
     queryKey: ['bill-items'],

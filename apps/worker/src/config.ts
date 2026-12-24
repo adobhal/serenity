@@ -7,6 +7,7 @@ const workerEnvSchema = z.object({
   APP_TIMEZONE: z.string().default(DEFAULT_BUSINESS_TIMEZONE),
 
   DATABASE_URL: z.string().default('postgres://whrep:whrep@localhost:5432/whrep'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   REDIS_URL: z.string().default('redis://localhost:6379'),
 
   S3_ENDPOINT: z.string().optional(),

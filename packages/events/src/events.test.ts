@@ -3,6 +3,7 @@ import {
   InMemoryEventStreamAdapter,
   RedisEventStreamAdapter,
   classifyWmsEvent,
+  sortClassificationRules,
 } from './index.js';
 
 describe('@whrep/events', () => {
@@ -72,6 +73,7 @@ describe('@whrep/events', () => {
       },
     ];
 
+    const sortedRules = sortClassificationRules(rules);
     const rushMatch = classifyWmsEvent(
       {
         wmsConnectionId: 1,
@@ -80,7 +82,7 @@ describe('@whrep/events', () => {
         customerId: 9,
         payload: { cartons: 3, meta: { rush: true } },
       },
-      rules,
+      sortedRules,
     );
     expect(rushMatch?.billingCodeId).toBe(101);
     expect(rushMatch?.quantity).toBe(3);
@@ -94,7 +96,7 @@ describe('@whrep/events', () => {
         customerId: 9,
         payload: { cartons: 2, meta: { rush: false } },
       },
-      rules,
+      sortedRules,
     );
     expect(fallbackMatch?.billingCodeId).toBe(100);
     expect(fallbackMatch?.quantity).toBe(2);

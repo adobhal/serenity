@@ -235,6 +235,8 @@ export function InvoiceComposePage() {
   const { data: billCustomers } = useQuery({
     queryKey: ['bill-customers'],
     queryFn: () => api.get<{ items: BillCustomer[] }>('/bill/customers'),
+    staleTime: 10 * 60_000,
+    gcTime: 30 * 60_000,
   });
 
   const eligibleEnabled = !!billCustomerId && !!warehouseId;

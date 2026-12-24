@@ -252,6 +252,7 @@ export function TruckingFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { data: billCustomers } = useQuery({
     queryKey: ['bill-customers'],
     queryFn: () => api.get<{ items: BillCustomer[] }>('/bill/customers'),
+    staleTime: 10 * 60_000,
   });
   const { data: existing, isLoading } = useQuery({
     queryKey: ['trucking-row', id],

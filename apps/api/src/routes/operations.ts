@@ -40,45 +40,51 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
     const whTruck = warehouseFilter(allowedWh, trucking.warehouseId);
 
     type SummaryItem = { key: string; label: string; value: number; href: string };
-    const items: SummaryItem[] = [];
+    const tilePromises: Promise<SummaryItem>[] = [];
 
     if (perms.has('inbounds.view')) {
-      const [{ total } = { total: 0 }] = await ctx.db
-        .select({ total: count() })
-        .from(appointments)
-        .where(and(eq(appointments.date, today), eq(appointments.status, 'Open'), whAppt));
-      items.push({
-        key: 'open_inbounds_today',
-        label: "Today's open inbounds",
-        value: total,
-        href: OPS_SUMMARY_TILE_HREFS.open_inbounds_today,
-      });
+      tilePromises.push(
+        ctx.readDb
+          .select({ total: count() })
+          .from(appointments)
+          .where(and(eq(appointments.date, today), eq(appointments.status, 'Open'), whAppt))
+          .then(([{ total } = { total: 0 }]) => ({
+            key: 'open_inbounds_today',
+            label: "Today's open inbounds",
+            value: total,
+            href: OPS_SUMMARY_TILE_HREFS.open_inbounds_today,
+          })),
+      );
     }
 
     if (perms.has('outbounds.view')) {
-      const [{ pallets } = { pallets: 0 }] = await ctx.db
-        .select({ pallets: sum(outbounds.pallets) })
-        .from(outbounds)
-        .where(and(eq(outbounds.status, 'Pending'), whOut));
-      items.push({
-        key: 'pending_outbound_pallets',
-        label: 'Pending outbound pallets',
-        value: Number(pallets ?? 0),
-        href: OPS_SUMMARY_TILE_HREFS.pending_outbound_pallets,
-      });
+      tilePromises.push(
+        ctx.readDb
+          .select({ pallets: sum(outbounds.pallets) })
+          .from(outbounds)
+          .where(and(eq(outbounds.status, 'Pending'), whOut))
+          .then(([{ pallets } = { pallets: 0 }]) => ({
+            key: 'pending_outbound_pallets',
+            label: 'Pending outbound pallets',
+            value: Number(pallets ?? 0),
+            href: OPS_SUMMARY_TILE_HREFS.pending_outbound_pallets,
+          })),
+      );
     }
 
     if (perms.has('fba.view')) {
-      const [{ total } = { total: 0 }] = await ctx.db
-        .select({ total: count() })
-        .from(fbaRemovals)
-        .where(and(eq(fbaRemovals.status, 'Open'), whFba));
-      items.push({
-        key: 'open_fba_removals',
-        label: 'Open FBA removals',
-        value: total,
-        href: OPS_SUMMARY_TILE_HREFS.open_fba_removals,
-      });
+      tilePromises.push(
+        ctx.readDb
+          .select({ total: count() })
+          .from(fbaRemovals)
+          .where(and(eq(fbaRemovals.status, 'Open'), whFba))
+          .then(([{ total } = { total: 0 }]) => ({
+            key: 'open_fba_removals',
+            label: 'Open FBA removals',
+            value: total,
+            href: OPS_SUMMARY_TILE_HREFS.open_fba_removals,
+          })),
+      );
     }
 
     if (perms.has('projects.view')) {
@@ -87,13 +93,18 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
         or(isNull(projects.invoiceDetail), eq(projects.invoiceDetail, '')),
         whProj,
       );
-      const [{ total } = { total: 0 }] = await ctx.db.select({ total: count() }).from(projects).where(unbilledProj);
-      items.push({
-        key: 'unbilled_projects',
-        label: 'Unbilled projects',
-        value: total,
-        href: OPS_SUMMARY_TILE_HREFS.unbilled_projects,
-      });
+      tilePromises.push(
+        ctx.readDb
+          .select({ total: count() })
+          .from(projects)
+          .where(unbilledProj)
+          .then(([{ total } = { total: 0 }]) => ({
+            key: 'unbilled_projects',
+            label: 'Unbilled projects',
+            value: total,
+            href: OPS_SUMMARY_TILE_HREFS.unbilled_projects,
+          })),
+      );
     }
 
     if (perms.has('trucking.view')) {
@@ -102,14 +113,21 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
         or(isNull(trucking.invoiceDetail), eq(trucking.invoiceDetail, '')),
         whTruck,
       );
-      const [{ total } = { total: 0 }] = await ctx.db.select({ total: count() }).from(trucking).where(unbilledTruck);
-      items.push({
-        key: 'unbilled_trucking',
-        label: 'Unbilled trucking',
-        value: total,
-        href: OPS_SUMMARY_TILE_HREFS.unbilled_trucking,
-      });
+      tilePromises.push(
+        ctx.readDb
+          .select({ total: count() })
+          .from(trucking)
+          .where(unbilledTruck)
+          .then(([{ total } = { total: 0 }]) => ({
+            key: 'unbilled_trucking',
+            label: 'Unbilled trucking',
+            value: total,
+            href: OPS_SUMMARY_TILE_HREFS.unbilled_trucking,
+          })),
+      );
     }
+
+    const items = await Promise.all(tilePromises);
 
     return { items, as_of: today, timezone: ctx.config.APP_TIMEZONE };
   });

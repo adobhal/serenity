@@ -386,7 +386,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         .from(wmsEvents)
         .where(whereClause);
 
-      const items = await ctx.db
+      const rows = await ctx.db
         .select({
           id: wmsEvents.id,
           wms_connection_id: wmsEvents.wmsConnectionId,
@@ -398,7 +398,11 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
           customer_external_id: wmsEvents.customerExternalId,
           occurred_at: wmsEvents.occurredAt,
           received_at: wmsEvents.receivedAt,
+          schema_version: wmsEvents.schemaVersion,
           processing_status: wmsEvents.processingStatus,
+          billing_category_id: wmsEvents.billingCategoryId,
+          billing_code_id: wmsEvents.billingCodeId,
+          matched_rule_id: wmsEvents.matchedRuleId,
           error_message: wmsEvents.errorMessage,
           processed_at: wmsEvents.processedAt,
         })
@@ -409,7 +413,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         .offset(offset);
 
       return {
-        items,
+        items: rows,
         pagination: {
           page: query.page,
           page_size: query.page_size,

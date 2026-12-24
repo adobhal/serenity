@@ -43,8 +43,8 @@ function PortalLoginPage() {
   const onFinish = async (values: { email: string; password: string }) => {
     try {
       await api.post('/auth/login', { ...values, app_surface: 'portal' });
-      await refresh();
-      navigate('/');
+      const session = await refresh();
+      navigate(session?.landing_path || '/');
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Sign-in failed.');
     }

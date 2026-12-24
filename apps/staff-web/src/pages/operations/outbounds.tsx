@@ -4,7 +4,9 @@ import { Button, Card, Descriptions, Form, Input, InputNumber, Popconfirm, Selec
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
-import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { CustomerLookupSelect } from '../../components/LookupSelect.js';
+import { useWarehousesLookup } from '../../hooks/useLookups.js';
+import { runSyncOrQueueExport } from '../../lib/async-export.js';
 
 // ======================== OUTBOUNDS ========================
 interface OutboundRow {
@@ -62,16 +64,18 @@ export function OutboundsListPage() {
         <Space>
           {hasPermission('outbounds.export') && (
             <Button
-              onClick={async () => {
-                try {
-                  await api.download('/outbounds/export', {
-                    query: { status: status || 'All', warehouse_id: warehouseId || undefined, q: q || undefined },
-                    fallbackFilename: 'outbounds.csv',
-                  });
-                } catch (err) {
-                  message.error(err instanceof Error ? err.message : 'Export failed.');
-                }
-              }}
+              onClick={() =>
+                runSyncOrQueueExport(
+                  'outbounds',
+                  {
+                    status: status || 'All',
+                    warehouse_id: warehouseId || undefined,
+                    q: q || undefined,
+                  },
+                  '/outbounds/export',
+                  'outbounds.csv',
+                )
+              }
             >
               Export CSV
             </Button>
@@ -209,7 +213,6 @@ export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const navigate = useNavigate();
   const { me, hasPermission } = useAuth();
   const [form] = Form.useForm();
-  const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
 
   const { data: existing, isLoading } = useQuery({
@@ -253,7 +256,7 @@ export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
     <Card title={mode === 'create' ? 'New Outbound Shipment' : `Edit Outbound #${id}`} loading={isLoading}>
       <Form form={form} layout="vertical" initialValues={{ status: 'Pending', pallets: 0 }} onFinish={onFinish} style={{ maxWidth: 680 }}>
         <Form.Item name="customer_id" label="Customer" rules={[{ required: true }]}>
-          <Select showSearch optionFilterProp="label" options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))} />
+          <CustomerLookupSelect />
         </Form.Item>
         <Form.Item name="warehouse_id" label="Warehouse / Location">
           <Select

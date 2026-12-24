@@ -20,6 +20,10 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
 
   DATABASE_URL: z.string().default('postgres://whrep:whrep@localhost:5432/whrep'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(20),
+  /** Optional read-replica URL for read-mostly routes (falls back to primary when unset). */
+  DATABASE_READ_URL: z.string().optional().default(''),
+  DATABASE_READ_POOL_MAX: z.coerce.number().int().min(1).max(100).default(20),
   REDIS_URL: z.string().default('redis://localhost:6379'),
 
   S3_ENDPOINT: z.string().optional(),

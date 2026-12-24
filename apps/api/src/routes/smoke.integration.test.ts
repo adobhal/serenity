@@ -9,7 +9,7 @@ import { InMemoryBillClient } from '../lib/bill-client.js';
 import { InMemoryEmailSender } from '../lib/email.js';
 import { DefaultGoogleTokenVerifier } from '../lib/google-auth.js';
 import { InMemoryRateLimiter } from '../lib/rate-limit.js';
-import { InMemorySessionStore } from '../lib/sessions.js';
+import { getSessionCookieName, InMemorySessionStore } from '../lib/sessions.js';
 import { InMemoryPodStorage } from '../lib/storage.js';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -63,15 +63,16 @@ describe.runIf(runSmoke)('live database smoke (RUN_DB_SMOKE=1)', () => {
     });
     expect(login.statusCode).toBe(200);
     const setCookie = login.headers['set-cookie'];
+    const cookieName = getSessionCookieName(false, 'staff');
     const cookie = Array.isArray(setCookie)
-      ? setCookie.find((c) => c.startsWith('whrep_sid='))?.split(';')[0]
-      : setCookie?.toString().match(/whrep_sid=[^;]+/)?.[0];
+      ? setCookie.find((c) => c.startsWith(`${cookieName}=`))?.split(';')[0]
+      : setCookie?.toString().match(new RegExp(`${cookieName}=[^;]+`))?.[0];
     expect(cookie).toBeTruthy();
 
     const me = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      headers: { cookie: cookie! },
+      headers: { cookie: cookie!, 'x-app-surface': 'staff' },
     });
     expect(me.statusCode).toBe(200);
     expect(me.json().user.user_type).toBe('staff');
@@ -80,7 +81,7 @@ describe.runIf(runSmoke)('live database smoke (RUN_DB_SMOKE=1)', () => {
     const summary = await app.inject({
       method: 'GET',
       url: '/api/v1/operations/summary',
-      headers: { cookie: cookie! },
+      headers: { cookie: cookie!, 'x-app-surface': 'staff' },
     });
     expect(summary.statusCode).toBe(200);
     expect(Array.isArray(summary.json().items)).toBe(true);
@@ -88,7 +89,7 @@ describe.runIf(runSmoke)('live database smoke (RUN_DB_SMOKE=1)', () => {
     const inbounds = await app.inject({
       method: 'GET',
       url: '/api/v1/inbounds?view=today',
-      headers: { cookie: cookie! },
+      headers: { cookie: cookie!, 'x-app-surface': 'staff' },
     });
     expect(inbounds.statusCode).toBe(200);
     expect(inbounds.json().pagination).toBeDefined();

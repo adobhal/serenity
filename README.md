@@ -210,7 +210,7 @@ pnpm test:coverage  # recommended before merging shared-logic changes
 
 ## Security model (summary)
 
-- **Browser apps** use same-origin `/api` with **Redis sessions** (60 min sliding idle, 12 hr absolute, cached auth snapshots), `httpOnly` cookie (`__Host-whrep_sid` when `COOKIE_SECURE=true`, per-surface `whrep_sid_staff` / `whrep_sid_portal` in local HTTP), **`X-CSRF-Token`** on mutating requests, and reverse-proxy surface enforcement (`X-App-Surface: staff` vs `portal`).
+- **Browser apps** use same-origin `/api` with **Redis sessions** (60 min sliding idle, 12 hr absolute, cached auth snapshots), `httpOnly` cookie (`__Host-whrep_sid` when `COOKIE_SECURE=true`, per-surface `whrep_staff_sid` / `whrep_portal_sid` in local HTTP), **`X-CSRF-Token`** on mutating requests, and reverse-proxy surface enforcement (`X-App-Surface: staff` vs `portal`).
 - **Passwords & recovery**: Argon2id for new hashes; legacy Django `pbkdf2_sha256` verified on login then rehashed; changing password revokes other active sessions; invites/resets use single-use opaque query tokens (`/accept-invite?t=…`, `/reset-password/complete?t=…`).
 - **RBAC & export trust boundary**: Fine-grained permission codes enforced server-side (including warehouse scope); async export workers reload filters from `job_runs` and re-resolve requester warehouse scope from Postgres rather than trusting queue payloads.
 - **Files**: PODs stored in private object storage (`customers/` prefix); downloads require authorization (no public buckets); nightly Dropbox backups export `Has POD` (Yes/No) with CSV formula neutralization.

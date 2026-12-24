@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, count, eq, ilike } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike } from 'drizzle-orm';
 import {
   createCustomerSchema,
   createPortalUserSchema,
@@ -9,6 +9,8 @@ import {
 } from '@whrep/contracts';
 import {
   appointments,
+  billableCharges,
+  billingClassificationRules,
   customers,
   fbaRemovals,
   invoices,
@@ -17,10 +19,12 @@ import {
   projects,
   trucking,
   users,
+  wmsEvents,
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
+import { parsePositiveIntId } from '../lib/params.js';
 import { generateSecureToken, hashPassword } from '../lib/password.js';
 import { requireAnyStaffPermission, requireStaffPermissions } from '../middleware/auth.js';
 import { issuePasswordToken } from './auth.js';
@@ -30,10 +34,16 @@ async function getCustomerReferenceCounts(
   customerId: number,
   billCustomerId: string | null,
 ) {
-  const [inb, outb, fba] = await Promise.all([
+  const [inb, outb, fba, wmsEv, charges, rules] = await Promise.all([
     ctx.db.select({ c: count() }).from(appointments).where(eq(appointments.customerId, customerId)),
     ctx.db.select({ c: count() }).from(outbounds).where(eq(outbounds.customerId, customerId)),
     ctx.db.select({ c: count() }).from(fbaRemovals).where(eq(fbaRemovals.customerId, customerId)),
+    ctx.db.select({ c: count() }).from(wmsEvents).where(eq(wmsEvents.customerId, customerId)),
+    ctx.db.select({ c: count() }).from(billableCharges).where(eq(billableCharges.customerId, customerId)),
+    ctx.db
+      .select({ c: count() })
+      .from(billingClassificationRules)
+      .where(eq(billingClassificationRules.customerId, customerId)),
   ]);
 
   let projCount = 0;
@@ -57,6 +67,9 @@ async function getCustomerReferenceCounts(
     projects: projCount,
     trucking: trkCount,
     invoices: invCount,
+    wms_events: wmsEv[0]!.c,
+    billable_charges: charges[0]!.c,
+    billing_rules: rules[0]!.c,
   };
 }
 
@@ -84,11 +97,19 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
         .from(customers)
         .where(whereClause);
 
+      const dir = query.sort_dir === 'desc' ? desc : asc;
+      const sortCol =
+        query.sort_by === 'status'
+          ? customers.status
+          : query.sort_by === 'created_at'
+            ? customers.createdAt
+            : customers.name;
+
       const rows = await ctx.db
         .select()
         .from(customers)
         .where(whereClause)
-        .orderBy(customers.name)
+        .orderBy(dir(sortCol), asc(customers.id))
         .limit(query.page_size)
         .offset(offset);
 
@@ -126,7 +147,7 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
   );
 
   app.get('/customers/:id', { preHandler: requireStaffPermissions('customers.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'customer ID');
     const [c] = await ctx.db.select().from(customers).where(eq(customers.id, id)).limit(1);
     if (!c) throw Errors.notFound('Customer not found.');
 
@@ -177,21 +198,9 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
       .limit(1);
     if (dup) throw Errors.conflict('A customer with this name already exists.');
 
-    const [created] = await ctx.db
-      .insert(customers)
-      .values({
-        name: body.name,
-        operationsEmail: body.operations_email.toLowerCase(),
-        billingEmail: body.billing_email ? body.billing_email.toLowerCase() : null,
-        managerEmail: body.manager_email ? body.manager_email.toLowerCase() : null,
-        threePlId: body.three_pl_id || null,
-        billCustomerId: body.bill_customer_id || null,
-        externalMappings: body.external_mappings,
-        status: body.status,
-      })
-      .returning();
-
-    let portalUserId: number | null = null;
+    const opsEmail = body.operations_email.toLowerCase();
+    let viewerProfileId: number | null = null;
+    let unusableHash: string | null = null;
     if (body.enable_portal_access) {
       const [viewerProfile] = await ctx.db
         .select()
@@ -199,24 +208,59 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
         .where(eq(profiles.name, 'Customer Viewer'))
         .limit(1);
       if (!viewerProfile) throw Errors.badRequest('Customer Viewer profile is not seeded.');
+      const [existingUser] = await ctx.db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, opsEmail))
+        .limit(1);
+      if (existingUser) {
+        throw Errors.conflict('A user with this operations email already exists.');
+      }
+      viewerProfileId = viewerProfile.id;
+      unusableHash = await hashPassword(generateSecureToken(32));
+    }
 
-      const unusableHash = await hashPassword(generateSecureToken(32));
-      const [pUser] = await ctx.db
-        .insert(users)
+    const { created, portalUser } = await ctx.db.transaction(async (tx) => {
+      const [custRow] = await tx
+        .insert(customers)
         .values({
-          firstName: body.name.slice(0, 100),
-          lastName: 'Portal',
-          email: body.operations_email.toLowerCase(),
-          passwordHash: unusableHash,
-          userType: 'customer',
-          profileId: viewerProfile.id,
-          customerId: created!.id,
-          warehouseScope: 'all',
-          isActive: true,
+          name: body.name,
+          operationsEmail: opsEmail,
+          billingEmail: body.billing_email ? body.billing_email.toLowerCase() : null,
+          managerEmail: body.manager_email ? body.manager_email.toLowerCase() : null,
+          threePlId: body.three_pl_id || null,
+          billCustomerId: body.bill_customer_id || null,
+          externalMappings: body.external_mappings,
+          status: body.status,
         })
         .returning();
-      portalUserId = pUser!.id;
-      await issuePasswordToken(ctx, pUser!, 'invite');
+
+      let pUser: typeof users.$inferSelect | null = null;
+      if (body.enable_portal_access && viewerProfileId && unusableHash) {
+        const [insertedUser] = await tx
+          .insert(users)
+          .values({
+            firstName: body.name.slice(0, 100),
+            lastName: 'Portal',
+            email: opsEmail,
+            passwordHash: unusableHash,
+            userType: 'customer',
+            profileId: viewerProfileId,
+            customerId: custRow!.id,
+            warehouseScope: 'all',
+            isActive: true,
+          })
+          .returning();
+        pUser = insertedUser ?? null;
+      }
+      return { created: custRow!, portalUser: pUser };
+    });
+
+    const portalUserId = portalUser?.id ?? null;
+    if (portalUser) {
+      await issuePasswordToken(ctx, portalUser, 'invite').catch((err) => {
+        request.log.error({ err, customerId: created.id, portalUserId }, 'Failed to send initial portal invite email');
+      });
     }
 
     await writeAuditLog(ctx.db, {
@@ -224,57 +268,77 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
       actorEmail: request.auth!.email,
       action: 'customer.created',
       targetType: 'customer',
-      targetId: created!.id,
+      targetId: created.id,
       requestId: request.id,
       ipAddress: request.ip,
-      afterState: { name: created!.name, status: created!.status, portal_user_id: portalUserId },
+      afterState: { name: created.name, status: created.status, portal_user_id: portalUserId },
     });
 
     return reply.status(201).send({
-      id: created!.id,
-      name: created!.name,
-      operations_email: created!.operationsEmail,
-      status: created!.status,
+      id: created.id,
+      name: created.name,
+      operations_email: created.operationsEmail,
+      status: created.status,
       portal_user_id: portalUserId,
     });
   });
 
   app.patch('/customers/:id', { preHandler: requireStaffPermissions('customers.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'customer ID');
     const body = updateCustomerSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(customers).where(eq(customers.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Customer not found.');
 
-    const [updated] = await ctx.db
-      .update(customers)
-      .set({
-        name: body.name ?? existing.name,
-        operationsEmail: body.operations_email
-          ? body.operations_email.toLowerCase()
-          : existing.operationsEmail,
-        billingEmail:
-          body.billing_email !== undefined
-            ? body.billing_email
-              ? body.billing_email.toLowerCase()
-              : null
-            : existing.billingEmail,
-        managerEmail:
-          body.manager_email !== undefined
-            ? body.manager_email
-              ? body.manager_email.toLowerCase()
-              : null
-            : existing.managerEmail,
-        threePlId: body.three_pl_id !== undefined ? body.three_pl_id || null : existing.threePlId,
-        billCustomerId:
-          body.bill_customer_id !== undefined
-            ? body.bill_customer_id || null
-            : existing.billCustomerId,
-        externalMappings: body.external_mappings ?? existing.externalMappings,
-        status: body.status ?? existing.status,
-        updatedAt: new Date(),
-      })
-      .where(eq(customers.id, id))
-      .returning();
+    const nextStatus = body.status ?? existing.status;
+    const nextName = body.name ?? existing.name;
+
+    const { updated, affectedPortalUserIds } = await ctx.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(customers)
+        .set({
+          name: nextName,
+          operationsEmail: body.operations_email
+            ? body.operations_email.toLowerCase()
+            : existing.operationsEmail,
+          billingEmail:
+            body.billing_email !== undefined
+              ? body.billing_email
+                ? body.billing_email.toLowerCase()
+                : null
+              : existing.billingEmail,
+          managerEmail:
+            body.manager_email !== undefined
+              ? body.manager_email
+                ? body.manager_email.toLowerCase()
+                : null
+              : existing.managerEmail,
+          threePlId: body.three_pl_id !== undefined ? body.three_pl_id || null : existing.threePlId,
+          billCustomerId:
+            body.bill_customer_id !== undefined
+              ? body.bill_customer_id || null
+              : existing.billCustomerId,
+          externalMappings: body.external_mappings ?? existing.externalMappings,
+          status: nextStatus,
+          updatedAt: new Date(),
+        })
+        .where(eq(customers.id, id))
+        .returning();
+
+      let portalUserIds: number[] = [];
+      if (nextStatus !== existing.status || nextName !== existing.name) {
+        const linked = await tx
+          .update(users)
+          .set({ updatedAt: new Date() })
+          .where(and(eq(users.customerId, id), eq(users.userType, 'customer')))
+          .returning({ id: users.id });
+        portalUserIds = linked.map((u) => u.id);
+      }
+      return { updated: row!, affectedPortalUserIds: portalUserIds };
+    });
+
+    if (nextStatus === 'inactive' && existing.status !== 'inactive') {
+      await Promise.all(affectedPortalUserIds.map((uid) => ctx.sessionStore.revokeAllForUser(uid)));
+    }
 
     await writeAuditLog(ctx.db, {
       actorUserId: request.auth!.userId,
@@ -285,14 +349,14 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
       requestId: request.id,
       ipAddress: request.ip,
       beforeState: { name: existing.name, status: existing.status },
-      afterState: { name: updated!.name, status: updated!.status },
+      afterState: { name: updated.name, status: updated.status },
     });
 
     return updated;
   });
 
   app.delete('/customers/:id', { preHandler: requireStaffPermissions('customers.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'customer ID');
     const [existing] = await ctx.db.select().from(customers).where(eq(customers.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Customer not found.');
 
@@ -331,7 +395,7 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
     '/customers/:id/portal-users',
     { preHandler: requireStaffPermissions('customers.view') },
     async (request) => {
-      const customerId = Number((request.params as { id: string }).id);
+      const customerId = parsePositiveIntId((request.params as { id: string }).id, 'customer ID');
       const items = await ctx.db
         .select({
           id: users.id,
@@ -351,7 +415,7 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
     '/customers/:id/portal-users',
     { preHandler: requireStaffPermissions('customers.portal.manage') },
     async (request, reply) => {
-      const customerId = Number((request.params as { id: string }).id);
+      const customerId = parsePositiveIntId((request.params as { id: string }).id, 'customer ID');
       const body = createPortalUserSchema.parse(request.body);
       const [cust] = await ctx.db.select().from(customers).where(eq(customers.id, customerId)).limit(1);
       if (!cust) throw Errors.notFound('Customer not found.');
@@ -410,8 +474,8 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('customers.portal.manage') },
     async (request) => {
       const { id, userId } = request.params as { id: string; userId: string };
-      const customerId = Number(id);
-      const uId = Number(userId);
+      const customerId = parsePositiveIntId(id, 'customer ID');
+      const uId = parsePositiveIntId(userId, 'user ID');
       const body = updatePortalUserSchema.parse(request.body);
 
       const [existing] = await ctx.db
@@ -464,13 +528,15 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('customers.portal.manage') },
     async (request) => {
       const { id, userId } = request.params as { id: string; userId: string };
+      const customerId = parsePositiveIntId(id, 'customer ID');
+      const uId = parsePositiveIntId(userId, 'user ID');
       const [existing] = await ctx.db
         .select()
         .from(users)
         .where(
           and(
-            eq(users.id, Number(userId)),
-            eq(users.customerId, Number(id)),
+            eq(users.id, uId),
+            eq(users.customerId, customerId),
             eq(users.userType, 'customer'),
             eq(users.isActive, true),
           ),

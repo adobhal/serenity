@@ -14,6 +14,7 @@ export function shouldUseAsyncExport(
   forceAsync?: boolean,
 ): boolean {
   if (forceAsync) return true;
+  if (!dateFrom || !dateTo) return true;
   const days = countDaysInclusive(dateFrom, dateTo);
   return days !== null && days > EXPORT_ASYNC_MIN_RANGE_DAYS;
 }

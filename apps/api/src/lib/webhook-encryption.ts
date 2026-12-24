@@ -13,12 +13,15 @@ export function encryptWebhookSecret(plaintext: string, config: AppConfig): stri
 
 export function decryptWebhookSecret(stored: string, config: AppConfig): string {
   const primary = webhookEncryptionMaterial(config);
-  const decrypted = decryptSecretAtRest(stored, primary);
-  if (decrypted !== stored || stored.startsWith('enc:v1:')) {
-    return decrypted;
+  if (!stored.startsWith('enc:v1:')) {
+    return stored;
   }
-  if (primary !== config.SESSION_SECRET) {
-    return decryptSecretAtRest(stored, config.SESSION_SECRET);
+  try {
+    return decryptSecretAtRest(stored, primary);
+  } catch (primaryErr) {
+    if (primary !== config.SESSION_SECRET) {
+      return decryptSecretAtRest(stored, config.SESSION_SECRET);
+    }
+    throw primaryErr;
   }
-  return decrypted;
 }

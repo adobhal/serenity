@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, ne } from 'drizzle-orm';
 import type { Database } from '@whrep/db';
 import {
   billableCharges,
@@ -13,6 +13,12 @@ import {
   type EventStreamAdapter,
   type StreamEventMessage,
 } from '@whrep/events';
+
+const WMS_CONFLICT_TARGET = [
+  wmsEvents.wmsConnectionId,
+  wmsEvents.externalEventId,
+  wmsEvents.occurredAt,
+];
 
 /**
  * High-throughput batched WMS event-stream consumer (Section 7.15).
@@ -98,59 +104,86 @@ export async function processWmsEventBatch(
         ruleInputs,
       );
 
-      const status = match ? 'classified' : 'unclassified';
-      const inserted = await db
-        .insert(wmsEvents)
-        .values({
-          wmsConnectionId: msg.wmsConnectionId,
-          externalEventId: env.external_event_id,
-          eventType: env.event_type,
-          warehouseId,
-          customerId: cust?.id ?? null,
-          warehouseExternalId: env.warehouse_external_id ?? null,
-          customerExternalId: env.customer_external_id ?? null,
-          occurredAt,
-          receivedAt: new Date(msg.receivedAt),
-          schemaVersion: env.schema_version,
-          payload: env.payload,
-          processingStatus: status,
-          billingCategoryId: match?.billingCategoryId ?? null,
-          billingCodeId: match?.billingCodeId ?? null,
-          matchedRuleId: match?.ruleId ?? null,
-          processedAt: new Date(),
-        })
-        .onConflictDoNothing()
-        .returning({ id: wmsEvents.id });
+      const missingBillingTarget = match && (!warehouseId || !cust?.billCustomerId);
+      const status = missingBillingTarget
+        ? 'dead_letter'
+        : match
+          ? 'classified'
+          : 'unclassified';
+      const missingError = missingBillingTarget
+        ? 'Matched billing rule but missing resolved warehouse or customer Bill.com ID.'
+        : null;
 
-      if (match && inserted[0] && warehouseId && cust?.billCustomerId) {
-        const bCode = codeById.get(match.billingCodeId);
-        const unitPrice = Number(match.rateOverride ?? bCode?.defaultRate ?? 0);
-        const total = (match.quantity * unitPrice).toFixed(2);
-        await db
-          .insert(billableCharges)
+      await db.transaction(async (tx) => {
+        const upserted = await tx
+          .insert(wmsEvents)
           .values({
-            sourceEventId: inserted[0].id,
-            sourceEventOccurredAt: occurredAt,
             wmsConnectionId: msg.wmsConnectionId,
-            billingCategoryId: match.billingCategoryId,
-            billingCodeId: match.billingCodeId,
+            externalEventId: env.external_event_id,
+            eventType: env.event_type,
             warehouseId,
-            customerId: cust.id,
-            billCustomerId: cust.billCustomerId,
-            billCustomerName: cust.name,
-            description: `${bCode?.name ?? env.event_type} (${env.external_event_id})`,
-            quantity: match.quantity.toFixed(3),
-            unitPrice: unitPrice.toFixed(2),
-            total,
+            customerId: cust?.id ?? null,
+            warehouseExternalId: env.warehouse_external_id ?? null,
+            customerExternalId: env.customer_external_id ?? null,
             occurredAt,
+            receivedAt: new Date(msg.receivedAt),
+            schemaVersion: env.schema_version,
+            payload: env.payload,
+            processingStatus: status,
+            billingCategoryId: match && !missingBillingTarget ? match.billingCategoryId : null,
+            billingCodeId: match && !missingBillingTarget ? match.billingCodeId : null,
+            matchedRuleId: match && !missingBillingTarget ? match.ruleId : null,
+            errorMessage: missingError,
+            processedAt: new Date(),
           })
-          .onConflictDoNothing();
-      }
+          .onConflictDoUpdate({
+            target: WMS_CONFLICT_TARGET,
+            set: {
+              warehouseId,
+              customerId: cust?.id ?? null,
+              processingStatus: status,
+              billingCategoryId: match && !missingBillingTarget ? match.billingCategoryId : null,
+              billingCodeId: match && !missingBillingTarget ? match.billingCodeId : null,
+              matchedRuleId: match && !missingBillingTarget ? match.ruleId : null,
+              errorMessage: missingError,
+              processedAt: new Date(),
+            },
+            where: ne(wmsEvents.processingStatus, 'billed'),
+          })
+          .returning({ id: wmsEvents.id });
 
-      if (match) classified += 1;
+        if (match && !missingBillingTarget && upserted[0] && warehouseId && cust?.billCustomerId) {
+          const bCode = codeById.get(match.billingCodeId);
+          const unitPrice = Number(match.rateOverride ?? bCode?.defaultRate ?? 0);
+          const total = (match.quantity * unitPrice).toFixed(2);
+          await tx
+            .insert(billableCharges)
+            .values({
+              sourceEventId: upserted[0].id,
+              sourceEventOccurredAt: occurredAt,
+              wmsConnectionId: msg.wmsConnectionId,
+              billingCategoryId: match.billingCategoryId,
+              billingCodeId: match.billingCodeId,
+              warehouseId,
+              customerId: cust.id,
+              billCustomerId: cust.billCustomerId,
+              billCustomerName: cust.name,
+              description: `${bCode?.name ?? env.event_type} (${env.external_event_id})`,
+              quantity: match.quantity.toFixed(3),
+              unitPrice: unitPrice.toFixed(2),
+              total,
+              occurredAt,
+            })
+            .onConflictDoNothing();
+        }
+      });
+
+      if (missingBillingTarget) deadLetter += 1;
+      else if (match) classified += 1;
       else unclassified += 1;
     } catch (err) {
       deadLetter += 1;
+      const errMsg = err instanceof Error ? err.message : String(err);
       await db
         .insert(wmsEvents)
         .values({
@@ -166,10 +199,18 @@ export async function processWmsEventBatch(
           schemaVersion: env.schema_version,
           payload: env.payload,
           processingStatus: 'dead_letter',
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: errMsg,
           processedAt: new Date(),
         })
-        .onConflictDoNothing();
+        .onConflictDoUpdate({
+          target: WMS_CONFLICT_TARGET,
+          set: {
+            processingStatus: 'dead_letter',
+            errorMessage: errMsg,
+            processedAt: new Date(),
+          },
+          where: ne(wmsEvents.processingStatus, 'billed'),
+        });
     }
   }
 
@@ -188,11 +229,35 @@ export async function runWmsEventConsumerLoop(options: {
   consumerName: string;
   batchSize: number;
   signal: AbortSignal;
+  reclaimIntervalMs?: number;
+  reclaimMinIdleMs?: number;
   onBatchError?: (err: unknown) => void;
 }): Promise<void> {
   await options.stream.ensureConsumerGroup(options.group);
+  const reclaimIntervalMs = options.reclaimIntervalMs ?? 30_000;
+  const reclaimMinIdleMs = options.reclaimMinIdleMs ?? 60_000;
+  let lastReclaimAt = 0;
+
   while (!options.signal.aborted) {
     try {
+      const now = Date.now();
+      if (options.stream.reclaimPending && now - lastReclaimAt >= reclaimIntervalMs) {
+        lastReclaimAt = now;
+        const reclaimed = await options.stream.reclaimPending({
+          group: options.group,
+          consumer: options.consumerName,
+          minIdleMs: reclaimMinIdleMs,
+          count: options.batchSize,
+        });
+        if (reclaimed.length > 0) {
+          await processWmsEventBatch(options.db, reclaimed);
+          await options.stream.acknowledge(
+            options.group,
+            reclaimed.map((m) => m.streamId),
+          );
+        }
+      }
+
       const batch = await options.stream.readBatch({
         group: options.group,
         consumer: options.consumerName,

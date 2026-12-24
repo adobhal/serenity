@@ -23,7 +23,7 @@ export interface SessionStore {
   getAndTouch(sessionId: string): Promise<SessionData | null>;
   attachAuthSnapshot(sessionId: string, snapshot: SessionAuthSnapshot): Promise<void>;
   destroy(sessionId: string): Promise<void>;
-  revokeAllForUser(userId: number): Promise<void>;
+  revokeAllForUser(userId: number, excludeSessionId?: string): Promise<void>;
 }
 
 export class RedisSessionStore implements SessionStore {
@@ -107,13 +107,17 @@ export class RedisSessionStore implements SessionStore {
     await pipe.exec();
   }
 
-  async revokeAllForUser(userId: number): Promise<void> {
+  async revokeAllForUser(userId: number, excludeSessionId?: string): Promise<void> {
     const ids = await this.redis.smembers(this.userSetKey(userId));
     const pipe = this.redis.pipeline();
     for (const id of ids) {
+      if (excludeSessionId && id === excludeSessionId) continue;
       pipe.del(this.sessionKey(id));
+      pipe.srem(this.userSetKey(userId), id);
     }
-    pipe.del(this.userSetKey(userId));
+    if (!excludeSessionId) {
+      pipe.del(this.userSetKey(userId));
+    }
     await pipe.exec();
   }
 }
@@ -161,9 +165,9 @@ export class InMemorySessionStore implements SessionStore {
     this.sessions.delete(sessionId);
   }
 
-  async revokeAllForUser(userId: number): Promise<void> {
+  async revokeAllForUser(userId: number, excludeSessionId?: string): Promise<void> {
     for (const [id, entry] of this.sessions.entries()) {
-      if (entry.userId === userId) {
+      if (entry.userId === userId && id !== excludeSessionId) {
         this.sessions.delete(id);
       }
     }

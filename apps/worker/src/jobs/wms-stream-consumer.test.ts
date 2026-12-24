@@ -86,9 +86,24 @@ function createConsumerMockDb() {
               }
               return Promise.resolve([]);
             },
+            onConflictDoUpdate() {
+              if (table === wmsEvents) {
+                insertedEvents.push(val);
+                return {
+                  returning() {
+                    nextEventId += 1;
+                    return Promise.resolve([{ id: nextEventId }]);
+                  },
+                };
+              }
+              return Promise.resolve([]);
+            },
           };
         },
       };
+    },
+    async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      return fn(db);
     },
   };
 

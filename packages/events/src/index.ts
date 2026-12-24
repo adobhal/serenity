@@ -18,7 +18,7 @@ export interface EventStreamAdapter {
     wmsConnectionId: number,
     envelopes: readonly WmsEventEnvelope[],
   ): Promise<PublishBatchResult>;
-  getBacklogLength(): Promise<number>;
+  getBacklogLength(group?: string): Promise<number>;
   ensureConsumerGroup(group: string): Promise<void>;
   readBatch(options: {
     group: string;
@@ -26,7 +26,36 @@ export interface EventStreamAdapter {
     count: number;
     blockMs?: number;
   }): Promise<StreamEventMessage[]>;
+  reclaimPending?(options: {
+    group: string;
+    consumer: string;
+    minIdleMs: number;
+    count: number;
+  }): Promise<StreamEventMessage[]>;
   acknowledge(group: string, streamIds: readonly string[]): Promise<void>;
+}
+
+function parseStreamEntries(entries: [string, string[]][]): StreamEventMessage[] {
+  const messages: StreamEventMessage[] = [];
+  for (const [streamId, fields] of entries) {
+    const map = new Map<string, string>();
+    for (let i = 0; i < fields.length; i += 2) {
+      const key = fields[i];
+      const val = fields[i + 1];
+      if (key !== undefined && val !== undefined) {
+        map.set(key, val);
+      }
+    }
+    const envelopeStr = map.get('envelope');
+    if (!envelopeStr) continue;
+    messages.push({
+      streamId,
+      wmsConnectionId: Number(map.get('wmsConnectionId') ?? 0),
+      receivedAt: map.get('receivedAt') ?? new Date().toISOString(),
+      envelope: JSON.parse(envelopeStr) as WmsEventEnvelope,
+    });
+  }
+  return messages;
 }
 
 /**
@@ -39,6 +68,7 @@ export class RedisEventStreamAdapter implements EventStreamAdapter {
     private readonly redis: Redis,
     private readonly streamKey: string,
     private readonly maxLenApproximate = 1_000_000,
+    private readonly defaultGroup = 'whrep-billing-classifiers',
   ) {}
 
   async publishBatch(
@@ -75,8 +105,34 @@ export class RedisEventStreamAdapter implements EventStreamAdapter {
     return { acceptedCount: streamIds.length, streamIds };
   }
 
-  async getBacklogLength(): Promise<number> {
-    return this.redis.xlen(this.streamKey);
+  /**
+   * Returns unprocessed consumer-group backlog (pending + lag) rather than raw XLEN,
+   * because XACK does not remove entries from the stream.
+   */
+  async getBacklogLength(group = this.defaultGroup): Promise<number> {
+    try {
+      const groups = (await this.redis.xinfo('GROUPS', this.streamKey)) as unknown[][];
+      for (const entry of groups) {
+        const kv = new Map<string, unknown>();
+        for (let i = 0; i < entry.length; i += 2) {
+          kv.set(String(entry[i]), entry[i + 1]);
+        }
+        if (kv.get('name') === group) {
+          const pending = Number(kv.get('pending') ?? 0);
+          const lagRaw = kv.get('lag');
+          const lag = lagRaw === null || lagRaw === undefined ? 0 : Number(lagRaw);
+          return (Number.isFinite(pending) ? pending : 0) + (Number.isFinite(lag) ? lag : 0);
+        }
+      }
+      // Consumer group not yet initialized; fall back to stream length
+      return await this.redis.xlen(this.streamKey);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('no such key') || msg.includes('ERR no such key')) {
+        return 0;
+      }
+      throw err;
+    }
   }
 
   async ensureConsumerGroup(group: string): Promise<void> {
@@ -112,26 +168,30 @@ export class RedisEventStreamAdapter implements EventStreamAdapter {
     if (!raw || raw.length === 0) return [];
     const messages: StreamEventMessage[] = [];
     for (const [, entries] of raw) {
-      for (const [streamId, fields] of entries) {
-        const map = new Map<string, string>();
-        for (let i = 0; i < fields.length; i += 2) {
-          const key = fields[i];
-          const val = fields[i + 1];
-          if (key !== undefined && val !== undefined) {
-            map.set(key, val);
-          }
-        }
-        const envelopeStr = map.get('envelope');
-        if (!envelopeStr) continue;
-        messages.push({
-          streamId,
-          wmsConnectionId: Number(map.get('wmsConnectionId') ?? 0),
-          receivedAt: map.get('receivedAt') ?? new Date().toISOString(),
-          envelope: JSON.parse(envelopeStr) as WmsEventEnvelope,
-        });
-      }
+      messages.push(...parseStreamEntries(entries));
     }
     return messages;
+  }
+
+  async reclaimPending(options: {
+    group: string;
+    consumer: string;
+    minIdleMs: number;
+    count: number;
+  }): Promise<StreamEventMessage[]> {
+    const raw = (await this.redis.call(
+      'XAUTOCLAIM',
+      this.streamKey,
+      options.group,
+      options.consumer,
+      String(options.minIdleMs),
+      '0-0',
+      'COUNT',
+      String(options.count),
+    )) as [string, [string, string[]][], ...unknown[]] | null;
+
+    if (!raw || !Array.isArray(raw[1]) || raw[1].length === 0) return [];
+    return parseStreamEntries(raw[1]);
   }
 
   async acknowledge(group: string, streamIds: readonly string[]): Promise<void> {
@@ -173,6 +233,15 @@ export class InMemoryEventStreamAdapter implements EventStreamAdapter {
   async readBatch(options: {
     group: string;
     consumer: string;
+    count: number;
+  }): Promise<StreamEventMessage[]> {
+    return this.queue.filter((m) => !this.acked.has(m.streamId)).slice(0, options.count);
+  }
+
+  async reclaimPending(options: {
+    group: string;
+    consumer: string;
+    minIdleMs: number;
     count: number;
   }): Promise<StreamEventMessage[]> {
     return this.queue.filter((m) => !this.acked.has(m.streamId)).slice(0, options.count);

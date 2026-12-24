@@ -57,15 +57,47 @@ function warehouseScopeCondition(
   return undefined;
 }
 
-function inboundWhere(filters: Record<string, unknown>) {
+function getTodayDateString(timeZone: string, now = new Date()): string {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt.format(now);
+}
+
+function parsePositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  return undefined;
+}
+
+function inboundWhere(filters: Record<string, unknown>, timeZone: string) {
   const conditions = [];
   const view = typeof filters.view === 'string' ? filters.view : 'all';
-  if (view === 'Open' || view === 'Closed' || view === 'Canceled') {
+  if (view === 'today') {
+    conditions.push(eq(appointments.date, getTodayDateString(timeZone)));
+    conditions.push(eq(appointments.status, 'Open'));
+  } else if (view === 'Open' || view === 'Closed' || view === 'Canceled') {
     conditions.push(eq(appointments.status, view));
   }
-  if (typeof filters.status === 'string') conditions.push(eq(appointments.status, filters.status));
-  if (typeof filters.date_from === 'string') conditions.push(gte(appointments.date, filters.date_from));
-  if (typeof filters.date_to === 'string') conditions.push(lte(appointments.date, filters.date_to));
+  if (typeof filters.status === 'string' && filters.status !== 'All') {
+    conditions.push(eq(appointments.status, filters.status));
+  }
+  if (typeof filters.date_from === 'string' && filters.date_from) {
+    conditions.push(gte(appointments.date, filters.date_from));
+  }
+  if (typeof filters.date_to === 'string' && filters.date_to) {
+    conditions.push(lte(appointments.date, filters.date_to));
+  }
+  const customerId = parsePositiveInt(filters.customer_id);
+  if (customerId !== undefined) {
+    conditions.push(eq(appointments.customerId, customerId));
+  }
   const whCond = warehouseScopeCondition(filters, appointments.warehouseId);
   if (whCond) conditions.push(whCond);
   if (typeof filters.q === 'string' && filters.q.trim()) {
@@ -84,9 +116,20 @@ function inboundWhere(filters: Record<string, unknown>) {
 
 function outboundWhere(filters: Record<string, unknown>) {
   const conditions = [];
-  if (typeof filters.status === 'string') conditions.push(eq(outbounds.status, filters.status));
-  if (typeof filters.date_from === 'string') conditions.push(gte(outbounds.pickUpDate, filters.date_from));
-  if (typeof filters.date_to === 'string') conditions.push(lte(outbounds.pickUpDate, filters.date_to));
+  const status = typeof filters.status === 'string' && filters.status ? filters.status : 'All';
+  if (status !== 'All') {
+    conditions.push(eq(outbounds.status, status));
+  }
+  if (typeof filters.date_from === 'string' && filters.date_from) {
+    conditions.push(gte(outbounds.pickUpDate, filters.date_from));
+  }
+  if (typeof filters.date_to === 'string' && filters.date_to) {
+    conditions.push(lte(outbounds.pickUpDate, filters.date_to));
+  }
+  const customerId = parsePositiveInt(filters.customer_id);
+  if (customerId !== undefined) {
+    conditions.push(eq(outbounds.customerId, customerId));
+  }
   const whCond = warehouseScopeCondition(filters, outbounds.warehouseId);
   if (whCond) conditions.push(whCond);
   if (typeof filters.q === 'string' && filters.q.trim()) {
@@ -126,7 +169,7 @@ export async function runAsyncExportInbounds(
     })
     .from(appointments)
     .innerJoin(customers, eq(appointments.customerId, customers.id))
-    .where(inboundWhere(filters))
+    .where(inboundWhere(filters, config.APP_TIMEZONE))
     .orderBy(asc(appointments.date), asc(appointments.startTime));
 
   const header = formatCsvRow(
@@ -243,10 +286,32 @@ export async function runAsyncExportOutbounds(
     .where(eq(jobRuns.id, jobRunId));
 }
 
-function dateOnlyToEpochMs(date: string, timeZone: string, endOfDay: boolean): number {
-  const suffix = endOfDay ? 'T23:59:59.999' : 'T00:00:00.000';
-  const d = new Date(`${date}${suffix}`);
-  return d.getTime();
+export function dateOnlyToEpochMs(date: string, timeZone: string, endOfDay: boolean): number {
+  const [y, m, d] = date.split('-').map(Number);
+  const probeUtc = new Date(Date.UTC(y!, m! - 1, d!, 12, 0, 0));
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    timeZoneName: 'shortOffset',
+  }).formatToParts(probeUtc);
+  const offsetPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
+  const match = offsetPart.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+  let offsetMinutes = -480;
+  if (match) {
+    const sign = match[1] === '+' ? 1 : -1;
+    const hours = Number(match[2] ?? 0);
+    const mins = Number(match[3] ?? 0);
+    offsetMinutes = sign * (hours * 60 + mins);
+  }
+  const baseMs = Date.UTC(
+    y!,
+    m! - 1,
+    d!,
+    endOfDay ? 23 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 999 : 0,
+  );
+  return baseMs - offsetMinutes * 60 * 1000;
 }
 
 async function extensivBearerToken(config: WorkerConfig): Promise<string> {

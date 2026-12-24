@@ -11,6 +11,7 @@ import {
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
+import { parseOptionalDateQuery, parsePositiveIntId } from '../lib/params.js';
 import { requirePortalPermissions } from '../middleware/auth.js';
 
 export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -28,8 +29,10 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
       if (raw.status && ['Open', 'Closed', 'Canceled'].includes(raw.status)) {
         conditions.push(eq(appointments.status, raw.status));
       }
-      if (raw.date_from) conditions.push(gte(appointments.date, raw.date_from));
-      if (raw.date_to) conditions.push(lte(appointments.date, raw.date_to));
+      const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
+      const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
+      if (dateFrom) conditions.push(gte(appointments.date, dateFrom));
+      if (dateTo) conditions.push(lte(appointments.date, dateTo));
       if (query.q) {
         const pattern = `%${query.q}%`;
         conditions.push(
@@ -92,7 +95,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.inbounds.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select({
           id: appointments.id,
@@ -188,7 +191,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.outbounds.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select({
           id: outbounds.id,
@@ -218,7 +221,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.outbounds.download') },
     async (request, reply) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [row] = await ctx.db
         .select()
         .from(outbounds)
@@ -299,7 +302,7 @@ export async function registerPortalRoutes(app: FastifyInstance, ctx: AppContext
     { preHandler: requirePortalPermissions('portal.fba.view') },
     async (request) => {
       const tenantId = request.auth!.customerId!;
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'record ID');
       const [rem] = await ctx.db
         .select({
           id: fbaRemovals.id,

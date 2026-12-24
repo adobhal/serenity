@@ -13,6 +13,7 @@ export function countInclusiveDays(from?: string, to?: string): number | null {
 
 export function shouldQueueAsyncExport(dateFrom?: string, dateTo?: string, forceAsync?: boolean): boolean {
   if (forceAsync) return true;
+  if (!dateFrom || !dateTo) return true;
   const days = countInclusiveDays(dateFrom, dateTo);
   return days !== null && days > ASYNC_MIN_DAYS;
 }

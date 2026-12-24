@@ -13,8 +13,10 @@ describe('export async policy', () => {
     expect(countDaysInclusive(undefined, '2026-01-01')).toBeNull();
   });
 
-  it('chooses async export for long ranges or when forced', () => {
+  it('chooses async export for long ranges, unbounded ranges, or when forced', () => {
     expect(shouldUseAsyncExport(undefined, undefined, true)).toBe(true);
+    expect(shouldUseAsyncExport(undefined, undefined, false)).toBe(true);
+    expect(shouldUseAsyncExport('2026-01-01', undefined, false)).toBe(true);
     const from = '2026-01-01';
     const to = '2026-03-15';
     expect(countDaysInclusive(from, to)!).toBeGreaterThan(EXPORT_ASYNC_MIN_RANGE_DAYS);

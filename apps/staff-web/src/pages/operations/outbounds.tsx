@@ -40,7 +40,7 @@ export function OutboundsListPage() {
     queryKey: ['outbounds', status, warehouseId, q, page],
     queryFn: () =>
       api.get<ListResponse<OutboundRow, { pending_pallets: number }>>('/outbounds', {
-        status: status === 'All' ? undefined : status,
+        status: status || 'All',
         warehouse_id: warehouseId || undefined,
         q: q || undefined,
         page,
@@ -62,12 +62,16 @@ export function OutboundsListPage() {
         <Space>
           {hasPermission('outbounds.export') && (
             <Button
-              onClick={() =>
-                api.download('/outbounds/export', {
-                  query: { status: status === 'All' ? undefined : status, warehouse_id: warehouseId, q },
-                  fallbackFilename: 'outbounds.csv',
-                })
-              }
+              onClick={async () => {
+                try {
+                  await api.download('/outbounds/export', {
+                    query: { status: status || 'All', warehouse_id: warehouseId || undefined, q: q || undefined },
+                    fallbackFilename: 'outbounds.csv',
+                  });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Export failed.');
+                }
+              }}
             >
               Export CSV
             </Button>
@@ -159,9 +163,13 @@ export function OutboundsListPage() {
                   <Popconfirm
                     title="Mark this shipment as Shipped?"
                     onConfirm={async () => {
-                      await api.post(`/outbounds/${r.id}/ship`);
-                      message.success('Marked Shipped.');
-                      qc.invalidateQueries({ queryKey: ['outbounds'] });
+                      try {
+                        await api.post(`/outbounds/${r.id}/ship`);
+                        message.success('Marked Shipped.');
+                        qc.invalidateQueries({ queryKey: ['outbounds'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to ship outbound.');
+                      }
                     }}
                   >
                     <Button size="small" type="link">
@@ -173,9 +181,13 @@ export function OutboundsListPage() {
                   <Popconfirm
                     title="Delete this outbound?"
                     onConfirm={async () => {
-                      await api.delete(`/outbounds/${r.id}`);
-                      message.success('Outbound deleted.');
-                      qc.invalidateQueries({ queryKey: ['outbounds'] });
+                      try {
+                        await api.delete(`/outbounds/${r.id}`);
+                        message.success('Outbound deleted.');
+                        qc.invalidateQueries({ queryKey: ['outbounds'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to delete outbound.');
+                      }
                     }}
                   >
                     <Button size="small" type="link" danger>
@@ -195,7 +207,7 @@ export function OutboundsListPage() {
 export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { me } = useAuth();
+  const { me, hasPermission } = useAuth();
   const [form] = Form.useForm();
   const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
@@ -215,11 +227,15 @@ export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
   const onFinish = async (vals: Record<string, unknown>) => {
     try {
+      const payload = {
+        ...vals,
+        warehouse_id: vals.warehouse_id ?? null,
+      };
       if (mode === 'create') {
-        await api.post('/outbounds', vals);
+        await api.post('/outbounds', payload);
         message.success('Outbound shipment created.');
       } else {
-        await api.patch(`/outbounds/${id}`, { ...vals, version: existing?.version ?? 1 });
+        await api.patch(`/outbounds/${id}`, { ...payload, version: existing?.version ?? 1 });
         message.success('Outbound shipment updated.');
       }
       navigate('/outbounds');
@@ -227,6 +243,11 @@ export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
       message.error(err instanceof Error ? err.message : 'Save failed.');
     }
   };
+
+  const statusOptions = (['Pending', 'Shipped', 'Canceled'] as const)
+    .filter((s) => s !== 'Shipped' || hasPermission('outbounds.ship') || existing?.status === 'Shipped')
+    .filter((s) => existing?.status !== 'Canceled' || s === 'Canceled')
+    .map((s) => ({ label: s, value: s }));
 
   return (
     <Card title={mode === 'create' ? 'New Outbound Shipment' : `Edit Outbound #${id}`} loading={isLoading}>
@@ -263,7 +284,7 @@ export function OutboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
             <InputNumber min={0} />
           </Form.Item>
           <Form.Item name="status" label="Status">
-            <Select style={{ width: 130 }} options={['Pending', 'Shipped', 'Canceled'].map((s) => ({ label: s, value: s }))} />
+            <Select style={{ width: 130 }} options={statusOptions} />
           </Form.Item>
         </Space>
         <Form.Item name="notes" label="Notes">
@@ -343,9 +364,13 @@ export function OutboundViewPage() {
               <Popconfirm
                 title="Remove proof of delivery?"
                 onConfirm={async () => {
-                  await api.delete(`/outbounds/${data.id}/delivery`);
-                  message.success('Proof of delivery removed.');
-                  qc.invalidateQueries({ queryKey: ['outbound', id] });
+                  try {
+                    await api.delete(`/outbounds/${data.id}/delivery`);
+                    message.success('Proof of delivery removed.');
+                    qc.invalidateQueries({ queryKey: ['outbound', id] });
+                  } catch (err) {
+                    message.error(err instanceof Error ? err.message : 'Failed to remove POD.');
+                  }
                 }}
               >
                 <Button danger>Remove File</Button>

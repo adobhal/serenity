@@ -363,6 +363,8 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       .set({ passwordHash: newHash, updatedAt: new Date() })
       .where(eq(users.id, user.id));
 
+    await ctx.sessionStore.revokeAllForUser(user.id, auth.sessionId);
+
     await writeAuditLog(ctx.db, {
       actorUserId: user.id,
       actorEmail: user.email,

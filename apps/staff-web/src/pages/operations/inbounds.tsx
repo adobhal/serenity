@@ -77,12 +77,22 @@ export function InboundsListPage() {
         <Space>
           {hasPermission('inbounds.export') && (
             <Button
-              onClick={() =>
-                api.download('/inbounds/export', {
-                  query: { view, warehouse_id: warehouseId, date_from: dateFrom, date_to: dateTo, q },
-                  fallbackFilename: 'inbounds.csv',
-                })
-              }
+              onClick={async () => {
+                try {
+                  await api.download('/inbounds/export', {
+                    query: {
+                      view,
+                      warehouse_id: warehouseId || undefined,
+                      date_from: view !== 'today' ? dateFrom || undefined : undefined,
+                      date_to: view !== 'today' ? dateTo || undefined : undefined,
+                      q: q || undefined,
+                    },
+                    fallbackFilename: 'inbounds.csv',
+                  });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Export failed.');
+                }
+              }}
             >
               Export CSV
             </Button>
@@ -201,9 +211,13 @@ export function InboundsListPage() {
                   <Popconfirm
                     title="Delete this inbound?"
                     onConfirm={async () => {
-                      await api.delete(`/inbounds/${r.id}`);
-                      message.success('Inbound deleted.');
-                      qc.invalidateQueries({ queryKey: ['inbounds'] });
+                      try {
+                        await api.delete(`/inbounds/${r.id}`);
+                        message.success('Inbound deleted.');
+                        qc.invalidateQueries({ queryKey: ['inbounds'] });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Failed to delete inbound.');
+                      }
                     }}
                   >
                     <Button size="small" type="link" danger>
@@ -228,13 +242,17 @@ export function InboundsListPage() {
           layout="vertical"
           onFinish={async (vals) => {
             if (!closeTarget) return;
-            await api.post(`/inbounds/${closeTarget.id}/close`, {
-              ...vals,
-              version: closeTarget.version,
-            });
-            message.success('Inbound closed.');
-            setCloseTarget(null);
-            qc.invalidateQueries({ queryKey: ['inbounds'] });
+            try {
+              await api.post(`/inbounds/${closeTarget.id}/close`, {
+                ...vals,
+                version: closeTarget.version,
+              });
+              message.success('Inbound closed.');
+              setCloseTarget(null);
+              qc.invalidateQueries({ queryKey: ['inbounds'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to close inbound.');
+            }
           }}
         >
           <Form.Item name="pallets" label="Number of Pallets" rules={[{ required: true }]}>
@@ -257,13 +275,17 @@ export function InboundsListPage() {
           layout="vertical"
           onFinish={async (vals) => {
             if (!cancelTarget) return;
-            await api.post(`/inbounds/${cancelTarget.id}/cancel`, {
-              ...vals,
-              version: cancelTarget.version,
-            });
-            message.success('Inbound canceled.');
-            setCancelTarget(null);
-            qc.invalidateQueries({ queryKey: ['inbounds'] });
+            try {
+              await api.post(`/inbounds/${cancelTarget.id}/cancel`, {
+                ...vals,
+                version: cancelTarget.version,
+              });
+              message.success('Inbound canceled.');
+              setCancelTarget(null);
+              qc.invalidateQueries({ queryKey: ['inbounds'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to cancel inbound.');
+            }
           }}
         >
           <Form.Item name="charges" label="Cancellation Charges ($)" rules={[{ required: true }]}>
@@ -328,11 +350,16 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
   const onFinish = async (vals: Record<string, unknown>) => {
     try {
+      const payload = {
+        ...vals,
+        warehouse_id: vals.warehouse_id ?? null,
+        container_size: vals.container_size ?? null,
+      };
       if (mode === 'create') {
-        await api.post('/inbounds', vals);
+        await api.post('/inbounds', payload);
         message.success('Inbound appointment created.');
       } else {
-        await api.patch(`/inbounds/${id}`, { ...vals, version: existing?.version ?? 1 });
+        await api.patch(`/inbounds/${id}`, { ...payload, version: existing?.version ?? 1 });
         message.success('Inbound appointment updated.');
       }
       navigate('/inbounds');

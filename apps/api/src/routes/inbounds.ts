@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, count, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import {
   LOAD_TYPE_LABELS,
   LOADING_LABELS,
@@ -16,6 +16,11 @@ import { appointments, customers, warehouses } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
+import {
+  parseOptionalDateQuery,
+  parseOptionalPositiveIntQuery,
+  parsePositiveIntId,
+} from '../lib/params.js';
 import { getTodayDateString } from '../lib/time.js';
 import {
   assertWarehouseReadable,
@@ -43,16 +48,18 @@ function buildInboundConditions(
   }
 
   if (!inboundViewUsesTodayOpenFilter(view)) {
-    if (raw.date_from) conditions.push(gte(appointments.date, raw.date_from));
-    if (raw.date_to) conditions.push(lte(appointments.date, raw.date_to));
+    const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
+    const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
+    if (dateFrom) conditions.push(gte(appointments.date, dateFrom));
+    if (dateTo) conditions.push(lte(appointments.date, dateTo));
   }
 
-  if (raw.warehouse_id) {
-    const whId = Number(raw.warehouse_id);
-    if (allowedWarehouseIds !== null && !allowedWarehouseIds.includes(whId)) {
+  const requestedWhId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
+  if (requestedWhId !== undefined) {
+    if (allowedWarehouseIds !== null && !allowedWarehouseIds.includes(requestedWhId)) {
       conditions.push(sql`FALSE`);
     } else {
-      conditions.push(eq(appointments.warehouseId, whId));
+      conditions.push(eq(appointments.warehouseId, requestedWhId));
     }
   } else if (allowedWarehouseIds !== null) {
     if (allowedWarehouseIds.length === 0) {
@@ -63,8 +70,9 @@ function buildInboundConditions(
     }
   }
 
-  if (raw.customer_id) {
-    conditions.push(eq(appointments.customerId, Number(raw.customer_id)));
+  const customerId = parseOptionalPositiveIntQuery(raw.customer_id, 'customer_id');
+  if (customerId !== undefined) {
+    conditions.push(eq(appointments.customerId, customerId));
   }
 
   if (raw.q?.trim()) {
@@ -126,7 +134,17 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
       .innerJoin(customers, eq(appointments.customerId, customers.id))
       .leftJoin(warehouses, eq(appointments.warehouseId, warehouses.id))
       .where(whereClause)
-      .orderBy(asc(appointments.date), asc(appointments.startTime))
+      .orderBy(
+        ...(query.sort_by === 'customer'
+          ? [query.sort_dir === 'desc' ? desc(customers.name) : asc(customers.name), asc(appointments.id)]
+          : query.sort_by === 'status'
+            ? [query.sort_dir === 'desc' ? desc(appointments.status) : asc(appointments.status), asc(appointments.id)]
+            : query.sort_by === 'container'
+              ? [query.sort_dir === 'desc' ? desc(appointments.container) : asc(appointments.container), asc(appointments.id)]
+              : query.sort_dir === 'desc' && query.sort_by === 'date'
+                ? [desc(appointments.date), desc(appointments.startTime)]
+                : [asc(appointments.date), asc(appointments.startTime)]),
+      )
       .limit(query.page_size)
       .offset(offset);
 
@@ -226,7 +244,7 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.get('/inbounds/:id', { preHandler: requireStaffPermissions('inbounds.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'inbound ID');
     const [row] = await ctx.db
       .select({
         id: appointments.id,
@@ -311,20 +329,38 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.patch('/inbounds/:id', { preHandler: requireStaffPermissions('inbounds.edit') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'inbound ID');
     const body = updateInboundSchema.parse(request.body);
 
     const [existing] = await ctx.db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Inbound appointment not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);
 
+    if (body.customer_id !== undefined && body.customer_id !== existing.customerId) {
+      const [cust] = await ctx.db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(and(eq(customers.id, body.customer_id), eq(customers.status, 'active')))
+        .limit(1);
+      if (!cust) throw Errors.badRequest('Selected customer does not exist or is inactive.');
+    }
+
     const nextWarehouseId =
       body.warehouse_id !== undefined
         ? resolveWarehouseForWrite(request.auth!, body.warehouse_id, false)
         : existing.warehouseId;
 
-    const nextStart = body.start_time ?? existing.startTime;
-    const nextEnd = body.end_time ?? existing.endTime;
+    if (nextWarehouseId !== null && nextWarehouseId !== existing.warehouseId) {
+      const [wh] = await ctx.db
+        .select({ id: warehouses.id })
+        .from(warehouses)
+        .where(and(eq(warehouses.id, nextWarehouseId), eq(warehouses.status, 'active')))
+        .limit(1);
+      if (!wh) throw Errors.badRequest('Selected warehouse does not exist or is inactive.');
+    }
+
+    const nextStart = (body.start_time ?? existing.startTime).slice(0, 5);
+    const nextEnd = (body.end_time ?? existing.endTime).slice(0, 5);
     if (nextEnd <= nextStart) {
       throw Errors.badRequest('End time must be after start time.');
     }
@@ -402,7 +438,7 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.post('/inbounds/:id/close', { preHandler: requireStaffPermissions('inbounds.close') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'inbound ID');
     const body = closeInboundSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Inbound appointment not found.');
@@ -413,8 +449,8 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
 
     const versionCond =
       body.version !== undefined
-        ? and(eq(appointments.id, id), eq(appointments.version, body.version))
-        : eq(appointments.id, id);
+        ? and(eq(appointments.id, id), eq(appointments.status, 'Open'), eq(appointments.version, body.version))
+        : and(eq(appointments.id, id), eq(appointments.status, 'Open'));
 
     const updated = await ctx.db
       .update(appointments)
@@ -429,13 +465,13 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
       .returning();
 
     if (updated.length === 0) {
-      throw Errors.conflict('Inbound appointment version conflict.');
+      throw Errors.conflict('Inbound appointment version or status conflict.');
     }
     return updated[0];
   });
 
   app.post('/inbounds/:id/cancel', { preHandler: requireStaffPermissions('inbounds.cancel') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'inbound ID');
     const body = cancelInboundSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Inbound appointment not found.');
@@ -446,8 +482,8 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
 
     const versionCond =
       body.version !== undefined
-        ? and(eq(appointments.id, id), eq(appointments.version, body.version))
-        : eq(appointments.id, id);
+        ? and(eq(appointments.id, id), eq(appointments.status, 'Open'), eq(appointments.version, body.version))
+        : and(eq(appointments.id, id), eq(appointments.status, 'Open'));
 
     const updated = await ctx.db
       .update(appointments)
@@ -462,13 +498,13 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
       .returning();
 
     if (updated.length === 0) {
-      throw Errors.conflict('Inbound appointment version conflict.');
+      throw Errors.conflict('Inbound appointment version or status conflict.');
     }
     return updated[0];
   });
 
   app.delete('/inbounds/:id', { preHandler: requireStaffPermissions('inbounds.delete') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'inbound ID');
     const [existing] = await ctx.db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Inbound appointment not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);

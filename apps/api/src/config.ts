@@ -58,6 +58,7 @@ const envSchema = z.object({
   EXTENSIV_CLIENT_SECRET: z.string().optional().default(''),
 
   EVENT_STREAM_KEY: z.string().default('whrep:wms:events'),
+  EVENT_STREAM_GROUP: z.string().default('whrep-billing-classifiers'),
   EVENT_STREAM_MAX_LAG: z.coerce.number().int().default(50000),
 });
 

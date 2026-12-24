@@ -149,10 +149,12 @@ export function NotFoundPage() {
 
 export function ProtectedRoute({
   permission,
+  anyPermissions,
   userType,
   children,
 }: {
   permission: PermissionCode;
+  anyPermissions?: readonly PermissionCode[];
   userType: 'staff' | 'customer';
   children: React.ReactNode;
 }) {
@@ -167,7 +169,11 @@ export function ProtectedRoute({
   if (!me) {
     return <Navigate to="/login" replace />;
   }
-  if (me.user.user_type !== userType || !hasPermission(permission)) {
+  const allowed =
+    anyPermissions && anyPermissions.length > 0
+      ? anyPermissions.some((p) => hasPermission(p))
+      : hasPermission(permission);
+  if (me.user.user_type !== userType || !allowed) {
     return <ForbiddenPage />;
   }
   return <>{children}</>;

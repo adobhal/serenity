@@ -22,16 +22,18 @@ export function WarehousesListPage() {
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? 'active';
   const q = params.get('q') ?? '';
+  const page = Number(params.get('page') ?? 1);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['warehouses', status, q],
-    queryFn: () => api.get<ListResponse<WarehouseRow>>('/warehouses', { status, q: q || undefined }),
+    queryKey: ['warehouses', status, q, page],
+    queryFn: () => api.get<ListResponse<WarehouseRow>>('/warehouses', { status, q: q || undefined, page }),
   });
 
   const setParam = (k: string, v: string) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
     else next.delete(k);
+    if (k !== 'page') next.set('page', '1');
     setParams(next);
   };
 
@@ -64,6 +66,12 @@ export function WarehousesListPage() {
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items ?? []}
+        pagination={{
+          current: data?.pagination.page ?? 1,
+          pageSize: data?.pagination.page_size ?? 50,
+          total: data?.pagination.total_items ?? 0,
+          onChange: (p) => setParam('page', String(p)),
+        }}
         columns={[
           { title: 'Name', dataIndex: 'name' },
           { title: 'Code', dataIndex: 'code', render: (v) => v || '—' },

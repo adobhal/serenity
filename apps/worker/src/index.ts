@@ -133,7 +133,12 @@ async function main() {
 
   // Start high-throughput WMS event stream consumer loop
   const abortController = new AbortController();
-  const stream = new RedisEventStreamAdapter(streamRedis, config.EVENT_STREAM_KEY);
+  const stream = new RedisEventStreamAdapter(
+    streamRedis,
+    config.EVENT_STREAM_KEY,
+    1_000_000,
+    config.EVENT_STREAM_GROUP,
+  );
   const consumerPromise = runWmsEventConsumerLoop({
     db,
     stream,

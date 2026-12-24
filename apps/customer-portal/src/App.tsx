@@ -44,7 +44,7 @@ function PortalLoginPage() {
     try {
       await api.post('/auth/login', { ...values, app_surface: 'portal' });
       const session = await refresh();
-      navigate(session?.landing_path || '/inbounds');
+      navigate(session?.landing_path || '/');
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Sign-in failed.');
     }

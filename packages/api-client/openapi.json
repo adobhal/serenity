@@ -1851,6 +1851,15 @@
         }
       }
     },
+    "/billable-charges": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
     "/invoices": {
       "get": {
         "responses": {

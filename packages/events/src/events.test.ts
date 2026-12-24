@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { InMemoryEventStreamAdapter, classifyWmsEvent, sortClassificationRules } from './index.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  InMemoryEventStreamAdapter,
+  RedisEventStreamAdapter,
+  classifyWmsEvent,
+  sortClassificationRules,
+} from './index.js';
 
 describe('@whrep/events', () => {
   it('publishes, reads, and acknowledges WMS event batches', async () => {
@@ -19,8 +24,23 @@ describe('@whrep/events', () => {
 
     const batch = await stream.readBatch({ group: 'g1', consumer: 'c1', count: 10 });
     expect(batch).toHaveLength(1);
+    const reclaimed = await stream.reclaimPending({ group: 'g1', consumer: 'c2', minIdleMs: 0, count: 10 });
+    expect(reclaimed).toHaveLength(1);
     await stream.acknowledge('g1', [batch[0]!.streamId]);
     expect(await stream.getBacklogLength()).toBe(0);
+  });
+
+  it('computes Redis backlog from consumer group pending + lag instead of total XLEN', async () => {
+    const fakeRedis = {
+      xinfo: vi.fn().mockResolvedValue([
+        ['name', 'other-group', 'pending', 99, 'lag', 100],
+        ['name', 'whrep-billing-classifiers', 'pending', 3, 'lag', 5],
+      ]),
+      xlen: vi.fn().mockResolvedValue(999_999),
+    };
+    const adapter = new RedisEventStreamAdapter(fakeRedis as never, 'whrep:wms:events');
+    expect(await adapter.getBacklogLength('whrep-billing-classifiers')).toBe(8);
+    expect(fakeRedis.xlen).not.toHaveBeenCalled();
   });
 
   it('classifies WMS events by rule priority and payload conditions', () => {

@@ -24,8 +24,10 @@ export function JobsHealthPage() {
   const jobName = params.get('job_name') ?? '';
   const page = Number(params.get('page') ?? 1);
 
+  const canViewAudit = hasPermission('audit.view');
   const { data: health, refetch: refetchHealth, isFetching: healthLoading } = useQuery({
     queryKey: ['integrations-health'],
+    enabled: canViewAudit,
     queryFn: () =>
       api.get<{
         bill_com: { ok: boolean; message: string; customer_count?: number };
@@ -53,31 +55,33 @@ export function JobsHealthPage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Card
-        title="Integration Health"
-        extra={
-          <Button loading={healthLoading} onClick={() => refetchHealth()}>
-            Re-test
-          </Button>
-        }
-      >
-        <Space direction="vertical">
-          <Space>
-            <Tag color={health?.bill_com.ok ? 'green' : 'red'}>Bill.com</Tag>
-            <span>{health?.bill_com.message}</span>
-            {health?.bill_com.customer_count !== undefined && (
-              <Typography.Text type="secondary">({health.bill_com.customer_count} customers cached)</Typography.Text>
+      {canViewAudit && (
+        <Card
+          title="Integration Health"
+          extra={
+            <Button loading={healthLoading} onClick={() => refetchHealth()}>
+              Re-test
+            </Button>
+          }
+        >
+          <Space direction="vertical">
+            <Space>
+              <Tag color={health?.bill_com.ok ? 'green' : 'red'}>Bill.com</Tag>
+              <span>{health?.bill_com.message}</span>
+              {health?.bill_com.customer_count !== undefined && (
+                <Typography.Text type="secondary">({health.bill_com.customer_count} customers cached)</Typography.Text>
+              )}
+            </Space>
+            <Space>
+              <Tag color={health?.extensiv.ok ? 'green' : 'red'}>Extensiv</Tag>
+              <span>{health?.extensiv.message}</span>
+            </Space>
+            {health?.checked_at && (
+              <Typography.Text type="secondary">Last checked {health.checked_at}</Typography.Text>
             )}
           </Space>
-          <Space>
-            <Tag color={health?.extensiv.ok ? 'green' : 'red'}>Extensiv</Tag>
-            <span>{health?.extensiv.message}</span>
-          </Space>
-          {health?.checked_at && (
-            <Typography.Text type="secondary">Last checked {health.checked_at}</Typography.Text>
-          )}
-        </Space>
-      </Card>
+        </Card>
+      )}
 
       <Card
         title="Background Jobs"
@@ -86,9 +90,13 @@ export function JobsHealthPage() {
             <Button
               type="primary"
               onClick={async () => {
-                await api.post('/jobs/backup/trigger', {});
-                message.success('Nightly backup queued.');
-                qc.invalidateQueries({ queryKey: ['job-runs'] });
+                try {
+                  await api.post('/jobs/backup/trigger', {});
+                  message.success('Nightly backup queued.');
+                  qc.invalidateQueries({ queryKey: ['job-runs'] });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Failed to queue backup.');
+                }
               }}
             >
               Queue manual Dropbox backup
@@ -136,11 +144,15 @@ export function JobsHealthPage() {
                   <Button
                     size="small"
                     type="link"
-                    onClick={() =>
-                      api.download(`/jobs/runs/${r.id}/download`, {
-                        fallbackFilename: String(r.details.filename ?? `export-${r.id}.csv`),
-                      })
-                    }
+                    onClick={async () => {
+                      try {
+                        await api.download(`/jobs/runs/${r.id}/download`, {
+                          fallbackFilename: String(r.details.filename ?? `export-${r.id}.csv`),
+                        });
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : 'Download failed.');
+                      }
+                    }}
                   >
                     Download
                   </Button>
@@ -224,9 +236,13 @@ export function ApiKeysPage() {
                 <Popconfirm
                   title="Revoke this API key?"
                   onConfirm={async () => {
-                    await api.delete(`/api-keys/${r.id}`);
-                    message.success('API key revoked.');
-                    qc.invalidateQueries({ queryKey: ['api-keys'] });
+                    try {
+                      await api.delete(`/api-keys/${r.id}`);
+                      message.success('API key revoked.');
+                      qc.invalidateQueries({ queryKey: ['api-keys'] });
+                    } catch (err) {
+                      message.error(err instanceof Error ? err.message : 'Failed to revoke API key.');
+                    }
                   }}
                 >
                   <Button size="small" danger>
@@ -257,7 +273,7 @@ export function ApiKeysPage() {
             const res = await api.post<{ api_key: string; name: string }>('/api-keys', {
               name: vals.name,
               permissions: vals.permissions,
-              expires_at: vals.expires_at ?? null,
+              expires_at: typeof vals.expires_at === 'string' && vals.expires_at.trim() ? vals.expires_at.trim() : null,
             });
             setRevealedKey(res.api_key);
             setCreateOpen(false);
@@ -277,7 +293,10 @@ export function ApiKeysPage() {
             mode="multiple"
             showSearch
             optionFilterProp="label"
-            options={STAFF_PERMISSION_CODES.map((code) => ({ label: code, value: code }))}
+            options={STAFF_PERMISSION_CODES.filter((code) => code !== 'account.self').map((code) => ({
+              label: code,
+              value: code,
+            }))}
           />
         </Form.Item>
         <Form.Item name="expires_at" label="Expires At (optional, UTC ISO)">

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   createBillingCategorySchema,
   createBillingCodeSchema,
@@ -9,6 +10,7 @@ import {
   updateWmsConnectionSchema,
   paginationQuerySchema,
   wmsEventBatchIngestSchema,
+  type WmsEventEnvelope,
 } from '@whrep/contracts';
 import {
   billingCategories,
@@ -21,8 +23,14 @@ import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { decryptWebhookSecret, encryptWebhookSecret } from '../lib/webhook-encryption.js';
 import { Errors } from '../lib/errors.js';
+import { parseOptionalPositiveIntQuery, parsePositiveIntId } from '../lib/params.js';
 import { timingSafeEqualStr } from '../lib/password.js';
-import { requireStaffPermissions } from '../middleware/auth.js';
+import { getAllowedWarehouseIds, requireStaffPermissions } from '../middleware/auth.js';
+
+const reprocessWmsEventsSchema = z.object({
+  event_ids: z.array(z.number().int().positive()).max(500).optional(),
+  status: z.enum(['received', 'unclassified', 'dead_letter', 'classified']).optional(),
+});
 
 export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   /**
@@ -32,7 +40,10 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
    * backpressure, enqueues onto the durable EventStream, and returns 202 Accepted immediately.
    */
   app.post('/integrations/wms/:connectionId/events', async (request, reply) => {
-    const connectionId = Number((request.params as { connectionId: string }).connectionId);
+    const connectionId = parsePositiveIntId(
+      (request.params as { connectionId: string }).connectionId,
+      'WMS connection ID',
+    );
     const [conn] = await ctx.db
       .select()
       .from(wmsConnections)
@@ -76,7 +87,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     const rl = await ctx.rateLimiter.consume(`wms-ingest:${connectionId}`, 1200, 60);
     if (!rl.allowed) throw Errors.tooManyRequests('WMS ingestion rate limit exceeded.');
 
-    const backlog = await ctx.eventStream.getBacklogLength();
+    const backlog = await ctx.eventStream.getBacklogLength(ctx.config.EVENT_STREAM_GROUP);
     if (backlog >= ctx.config.EVENT_STREAM_MAX_LAG) {
       return reply
         .status(503)
@@ -149,12 +160,14 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     '/wms-connections/:id',
     { preHandler: requireStaffPermissions('integrations.wms.manage') },
     async (request) => {
-      const id = Number((request.params as { id: string }).id);
+      const id = parsePositiveIntId((request.params as { id: string }).id, 'WMS connection ID');
       const body = updateWmsConnectionSchema.parse(request.body);
       const [existing] = await ctx.db.select().from(wmsConnections).where(eq(wmsConnections.id, id)).limit(1);
       if (!existing) throw Errors.notFound('WMS connection not found.');
 
-      const patch: Partial<typeof wmsConnections.$inferInsert> = {};
+      const patch: Partial<typeof wmsConnections.$inferInsert> = {
+        updatedAt: new Date(),
+      };
       if (body.name !== undefined) patch.name = body.name;
       if (body.status !== undefined) patch.status = body.status;
       if (body.config !== undefined) patch.config = body.config;
@@ -192,7 +205,14 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('billing.codes.view') },
     async () => {
       const items = await ctx.db
-        .select()
+        .select({
+          id: billingCategories.id,
+          name: billingCategories.name,
+          code: billingCategories.code,
+          description: billingCategories.description,
+          is_active: billingCategories.isActive,
+          created_at: billingCategories.createdAt,
+        })
         .from(billingCategories)
         .orderBy(billingCategories.code);
       return { items };
@@ -245,6 +265,12 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('billing.codes.manage') },
     async (request, reply) => {
       const body = createBillingCodeSchema.parse(request.body);
+      const [cat] = await ctx.db
+        .select({ id: billingCategories.id })
+        .from(billingCategories)
+        .where(eq(billingCategories.id, body.category_id))
+        .limit(1);
+      if (!cat) throw Errors.badRequest('Selected billing category does not exist.');
       const [created] = await ctx.db
         .insert(billingCodes)
         .values({
@@ -266,8 +292,31 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('billing.codes.view') },
     async () => {
       const items = await ctx.db
-        .select()
+        .select({
+          id: billingClassificationRules.id,
+          name: billingClassificationRules.name,
+          priority: billingClassificationRules.priority,
+          wms_connection_id: billingClassificationRules.wmsConnectionId,
+          event_type: billingClassificationRules.eventType,
+          warehouse_id: billingClassificationRules.warehouseId,
+          customer_id: billingClassificationRules.customerId,
+          match_conditions: billingClassificationRules.matchConditions,
+          billing_category_id: billingClassificationRules.billingCategoryId,
+          billing_category_name: billingCategories.name,
+          billing_code_id: billingClassificationRules.billingCodeId,
+          billing_code: billingCodes.code,
+          billing_code_name: billingCodes.name,
+          quantity_field: billingClassificationRules.quantityField,
+          rate_override: billingClassificationRules.rateOverride,
+          is_active: billingClassificationRules.isActive,
+          created_at: billingClassificationRules.createdAt,
+        })
         .from(billingClassificationRules)
+        .innerJoin(
+          billingCategories,
+          eq(billingClassificationRules.billingCategoryId, billingCategories.id),
+        )
+        .innerJoin(billingCodes, eq(billingClassificationRules.billingCodeId, billingCodes.id))
         .orderBy(billingClassificationRules.priority, billingClassificationRules.id);
       return { items };
     },
@@ -278,6 +327,17 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     { preHandler: requireStaffPermissions('billing.codes.manage') },
     async (request, reply) => {
       const body = createBillingRuleSchema.parse(request.body);
+      const [code] = await ctx.db
+        .select({ id: billingCodes.id, categoryId: billingCodes.categoryId })
+        .from(billingCodes)
+        .where(eq(billingCodes.id, body.billing_code_id))
+        .limit(1);
+      if (!code) {
+        throw Errors.badRequest('Selected billing code does not exist.');
+      }
+      if (code.categoryId !== body.billing_category_id) {
+        throw Errors.badRequest('Selected billing code does not belong to the chosen billing category.');
+      }
       const [created] = await ctx.db
         .insert(billingClassificationRules)
         .values({
@@ -307,12 +367,17 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       const raw = request.query as Record<string, string | undefined>;
       const query = paginationQuerySchema.parse(raw);
       const offset = (query.page - 1) * query.page_size;
+      const allowedWh = getAllowedWarehouseIds(request.auth!);
 
       const conditions = [];
+      if (allowedWh !== null) {
+        conditions.push(allowedWh.length ? inArray(wmsEvents.warehouseId, allowedWh) : sql`FALSE`);
+      }
       if (raw.status) conditions.push(eq(wmsEvents.processingStatus, raw.status));
       if (raw.event_type) conditions.push(eq(wmsEvents.eventType, raw.event_type));
-      if (raw.wms_connection_id) {
-        conditions.push(eq(wmsEvents.wmsConnectionId, Number(raw.wms_connection_id)));
+      const connId = parseOptionalPositiveIntQuery(raw.wms_connection_id, 'wms_connection_id');
+      if (connId !== undefined) {
+        conditions.push(eq(wmsEvents.wmsConnectionId, connId));
       }
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
@@ -324,26 +389,26 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       const rows = await ctx.db
         .select({
           id: wmsEvents.id,
-          wmsConnectionId: wmsEvents.wmsConnectionId,
-          externalEventId: wmsEvents.externalEventId,
-          eventType: wmsEvents.eventType,
-          warehouseId: wmsEvents.warehouseId,
-          customerId: wmsEvents.customerId,
-          warehouseExternalId: wmsEvents.warehouseExternalId,
-          customerExternalId: wmsEvents.customerExternalId,
-          occurredAt: wmsEvents.occurredAt,
-          receivedAt: wmsEvents.receivedAt,
-          schemaVersion: wmsEvents.schemaVersion,
-          processingStatus: wmsEvents.processingStatus,
-          billingCategoryId: wmsEvents.billingCategoryId,
-          billingCodeId: wmsEvents.billingCodeId,
-          matchedRuleId: wmsEvents.matchedRuleId,
-          errorMessage: wmsEvents.errorMessage,
-          processedAt: wmsEvents.processedAt,
+          wms_connection_id: wmsEvents.wmsConnectionId,
+          external_event_id: wmsEvents.externalEventId,
+          event_type: wmsEvents.eventType,
+          warehouse_id: wmsEvents.warehouseId,
+          customer_id: wmsEvents.customerId,
+          warehouse_external_id: wmsEvents.warehouseExternalId,
+          customer_external_id: wmsEvents.customerExternalId,
+          occurred_at: wmsEvents.occurredAt,
+          received_at: wmsEvents.receivedAt,
+          schema_version: wmsEvents.schemaVersion,
+          processing_status: wmsEvents.processingStatus,
+          billing_category_id: wmsEvents.billingCategoryId,
+          billing_code_id: wmsEvents.billingCodeId,
+          matched_rule_id: wmsEvents.matchedRuleId,
+          error_message: wmsEvents.errorMessage,
+          processed_at: wmsEvents.processedAt,
         })
         .from(wmsEvents)
         .where(whereClause)
-        .orderBy(desc(wmsEvents.occurredAt))
+        .orderBy(desc(wmsEvents.occurredAt), desc(wmsEvents.id))
         .limit(query.page_size)
         .offset(offset);
 
@@ -356,7 +421,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
           total_pages: Math.ceil(total / query.page_size),
         },
         summary: {
-          stream_backlog: await ctx.eventStream.getBacklogLength(),
+          stream_backlog: await ctx.eventStream.getBacklogLength(ctx.config.EVENT_STREAM_GROUP),
         },
       };
     },
@@ -366,18 +431,67 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
     '/wms-events/reprocess',
     { preHandler: requireStaffPermissions('billing.events.reprocess') },
     async (request) => {
-      const body = (request.body as { event_ids?: number[]; status?: string } | undefined) ?? {};
+      const body = reprocessWmsEventsSchema.parse(request.body ?? {});
+      const allowedWh = getAllowedWarehouseIds(request.auth!);
       const targetStatuses = body.status ? [body.status] : ['unclassified', 'dead_letter'];
-      const cond =
-        body.event_ids && body.event_ids.length > 0
-          ? inArray(wmsEvents.id, body.event_ids)
-          : inArray(wmsEvents.processingStatus, targetStatuses);
+
+      const conditions = [ne(wmsEvents.processingStatus, 'billed')];
+      if (allowedWh !== null) {
+        conditions.push(allowedWh.length ? inArray(wmsEvents.warehouseId, allowedWh) : sql`FALSE`);
+      }
+      if (body.event_ids && body.event_ids.length > 0) {
+        conditions.push(inArray(wmsEvents.id, body.event_ids));
+      } else {
+        conditions.push(inArray(wmsEvents.processingStatus, targetStatuses));
+      }
 
       const rows = await ctx.db
         .update(wmsEvents)
         .set({ processingStatus: 'received', errorMessage: null })
-        .where(cond)
-        .returning({ id: wmsEvents.id });
+        .where(and(...conditions))
+        .returning({
+          id: wmsEvents.id,
+          wmsConnectionId: wmsEvents.wmsConnectionId,
+          externalEventId: wmsEvents.externalEventId,
+          eventType: wmsEvents.eventType,
+          warehouseExternalId: wmsEvents.warehouseExternalId,
+          customerExternalId: wmsEvents.customerExternalId,
+          schemaVersion: wmsEvents.schemaVersion,
+          occurredAt: wmsEvents.occurredAt,
+          payload: wmsEvents.payload,
+        });
+
+      const byConnection = new Map<number, WmsEventEnvelope[]>();
+      for (const row of rows) {
+        const list = byConnection.get(row.wmsConnectionId) ?? [];
+        list.push({
+          external_event_id: row.externalEventId,
+          event_type: row.eventType,
+          occurred_at: row.occurredAt.toISOString(),
+          warehouse_external_id: row.warehouseExternalId ?? undefined,
+          customer_external_id: row.customerExternalId ?? undefined,
+          schema_version: row.schemaVersion || '1.0',
+          payload: (row.payload as Record<string, unknown>) ?? {},
+        });
+        byConnection.set(row.wmsConnectionId, list);
+      }
+
+      for (const [connId, batch] of byConnection.entries()) {
+        for (let i = 0; i < batch.length; i += 500) {
+          await ctx.eventStream.publishBatch(connId, batch.slice(i, i + 500));
+        }
+      }
+
+      await writeAuditLog(ctx.db, {
+        actorUserId: request.auth!.userId,
+        actorEmail: request.auth!.email,
+        action: 'wms_events.reprocessed',
+        targetType: 'wms_event',
+        targetId: rows[0]?.id ?? null,
+        requestId: request.id,
+        ipAddress: request.ip,
+        afterState: { queued_for_reprocess: rows.length, status: body.status ?? null },
+      });
 
       return { queued_for_reprocess: rows.length };
     },

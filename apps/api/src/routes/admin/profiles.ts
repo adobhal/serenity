@@ -10,7 +10,8 @@ import { permissions, profilePermissions, profiles, users } from '@whrep/db';
 import type { AppContext } from '../../context.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
-import { requireStaffPermissions } from '../../middleware/auth.js';
+import { parsePositiveIntId } from '../../lib/params.js';
+import { requireAnyStaffPermission, requireStaffPermissions } from '../../middleware/auth.js';
 import { countActiveAccessAdmins } from './shared.js';
 
 export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -20,7 +21,10 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
     return { items };
   });
 
-  app.get('/profiles', { preHandler: requireStaffPermissions('access.profiles.view') }, async () => {
+  app.get(
+    '/profiles',
+    { preHandler: requireAnyStaffPermission('access.profiles.view', 'users.manage') },
+    async () => {
     const rows = await ctx.db.select().from(profiles).orderBy(profiles.id);
     const allPerms = await ctx.db.select().from(profilePermissions);
     const userCounts = await ctx.db
@@ -49,7 +53,7 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
   });
 
   app.get('/profiles/:id', { preHandler: requireStaffPermissions('access.profiles.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'profile ID');
     const [p] = await ctx.db.select().from(profiles).where(eq(profiles.id, id)).limit(1);
     if (!p) throw Errors.notFound('Profile not found.');
     const perms = await ctx.db
@@ -107,7 +111,7 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
   });
 
   app.patch('/profiles/:id', { preHandler: requireStaffPermissions('access.profiles.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'profile ID');
     const body = updateProfileSchema.parse(request.body);
 
     const [existing] = await ctx.db.select().from(profiles).where(eq(profiles.id, id)).limit(1);
@@ -146,10 +150,11 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
     }
 
     await ctx.db.transaction(async (tx) => {
-      if (body.name && body.name !== existing.name) {
+      const nameChanged = Boolean(body.name && body.name !== existing.name);
+      if (nameChanged) {
         await tx
           .update(profiles)
-          .set({ name: body.name, updatedAt: new Date() })
+          .set({ name: body.name!, updatedAt: new Date() })
           .where(eq(profiles.id, id));
       }
       if (body.permissions) {
@@ -157,6 +162,8 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
         for (const code of nextPerms) {
           await tx.insert(profilePermissions).values({ profileId: id, permissionCode: code });
         }
+      }
+      if (body.permissions || nameChanged) {
         await tx
           .update(users)
           .set({ updatedAt: new Date() })
@@ -185,7 +192,7 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
   });
 
   app.post('/profiles/:id/clone', { preHandler: requireStaffPermissions('access.profiles.manage') }, async (request, reply) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'profile ID');
     const body = cloneProfileSchema.parse(request.body);
     const [source] = await ctx.db.select().from(profiles).where(eq(profiles.id, id)).limit(1);
     if (!source) throw Errors.notFound('Source profile not found.');
@@ -228,7 +235,7 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
   });
 
   app.delete('/profiles/:id', { preHandler: requireStaffPermissions('access.profiles.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'profile ID');
     const [existing] = await ctx.db.select().from(profiles).where(eq(profiles.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Profile not found.');
     if (existing.isSystem) {

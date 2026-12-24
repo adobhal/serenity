@@ -16,6 +16,7 @@ export function shouldUseAsyncExport(
   forceAsync?: boolean,
 ): boolean {
   if (forceAsync) return true;
+  if (!dateFrom || !dateTo) return true;
   const days = countDaysInclusive(dateFrom, dateTo);
   return days !== null && days > EXPORT_ASYNC_MIN_RANGE_DAYS;
 }
@@ -26,8 +27,10 @@ export function shouldForceAsyncExport(
   dateTo?: string,
   listView?: string,
 ): boolean {
-  if (shouldUseAsyncExport(dateFrom, dateTo)) return true;
+  const days = countDaysInclusive(dateFrom, dateTo);
+  if (days !== null && days > EXPORT_ASYNC_MIN_RANGE_DAYS) return true;
   const view = listView?.trim().toLowerCase();
-  if (view && view !== 'today' && !dateFrom && !dateTo) return true;
+  if (view === 'today') return false;
+  if (view && (!dateFrom || !dateTo)) return true;
   return false;
 }

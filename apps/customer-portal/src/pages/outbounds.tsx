@@ -1,6 +1,6 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Card, Descriptions, Input, Select, Space, Table } from 'antd';
+import { Button, Card, Descriptions, Input, Select, Space, Table, message } from 'antd';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { StatusTag, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
@@ -86,11 +86,15 @@ export function PortalOutboundsList() {
               r.has_delivery_file && hasPermission('portal.outbounds.download') ? (
                 <Button
                   size="small"
-                  onClick={() =>
-                    api.download(`/portal/outbounds/${r.id}/delivery`, {
-                      fallbackFilename: r.delivery_original_name ?? 'pod.pdf',
-                    })
-                  }
+                  onClick={async () => {
+                    try {
+                      await api.download(`/portal/outbounds/${r.id}/delivery`, {
+                        fallbackFilename: r.delivery_original_name ?? 'pod.pdf',
+                      });
+                    } catch (err) {
+                      message.error(err instanceof Error ? err.message : 'Download failed.');
+                    }
+                  }}
                 >
                   Download
                 </Button>
@@ -131,11 +135,15 @@ export function PortalOutboundDetail() {
           {data.has_delivery_file && hasPermission('portal.outbounds.download') && (
             <Button
               type="primary"
-              onClick={() =>
-                api.download(`/portal/outbounds/${data.id}/delivery`, {
-                  fallbackFilename: data.delivery_original_name ?? 'pod.pdf',
-                })
-              }
+              onClick={async () => {
+                try {
+                  await api.download(`/portal/outbounds/${data.id}/delivery`, {
+                    fallbackFilename: data.delivery_original_name ?? 'pod.pdf',
+                  });
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : 'Download failed.');
+                }
+              }}
             >
               Download Proof of Delivery ({data.delivery_original_name})
             </Button>

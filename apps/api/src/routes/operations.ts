@@ -3,6 +3,11 @@ import { OPS_SUMMARY_TILE_HREFS } from '@whrep/contracts';
 import { and, count, eq, inArray, isNull, or, sql, sum } from 'drizzle-orm';
 import { appointments, fbaRemovals, outbounds, projects, trucking } from '@whrep/db';
 import type { AppContext } from '../context.js';
+import {
+  parseOptionalDateQuery,
+  parseOptionalPositiveIntQuery,
+  parseOptionalTimeQuery,
+} from '../lib/params.js';
 import { getTodayDateString } from '../lib/time.js';
 import { getAllowedWarehouseIds, requireSignedIn } from '../middleware/auth.js';
 
@@ -132,12 +137,12 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
       return { conflicts: [] };
     }
     const raw = request.query as Record<string, string | undefined>;
-    const warehouseId = Number(raw.warehouse_id);
+    const warehouseId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
     const door = raw.door?.trim();
-    const date = raw.date;
-    const startTime = raw.start_time;
-    const endTime = raw.end_time;
-    const excludeId = raw.exclude_id ? Number(raw.exclude_id) : null;
+    const date = parseOptionalDateQuery(raw.date, 'date');
+    const startTime = parseOptionalTimeQuery(raw.start_time, 'start_time');
+    const endTime = parseOptionalTimeQuery(raw.end_time, 'end_time');
+    const excludeId = parseOptionalPositiveIntQuery(raw.exclude_id, 'exclude_id') ?? null;
 
     if (!warehouseId || !door || !date || !startTime || !endTime) {
       return { conflicts: [] };

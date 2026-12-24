@@ -2,6 +2,7 @@ import { and, eq, gte, ilike, lte, or, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import { paginationQuerySchema } from '@whrep/contracts';
 import { appointments } from '@whrep/db';
+import { parseOptionalDateQuery } from './params.js';
 
 type PaginationQuery = z.infer<typeof paginationQuerySchema>;
 
@@ -18,8 +19,10 @@ export function buildPortalInboundWhere(
   if (raw.status && (INBOUND_STATUSES as readonly string[]).includes(raw.status)) {
     conditions.push(eq(appointments.status, raw.status));
   }
-  if (raw.date_from) conditions.push(gte(appointments.date, raw.date_from));
-  if (raw.date_to) conditions.push(lte(appointments.date, raw.date_to));
+  const dateFrom = parseOptionalDateQuery(raw.date_from, 'date_from');
+  const dateTo = parseOptionalDateQuery(raw.date_to, 'date_to');
+  if (dateFrom) conditions.push(gte(appointments.date, dateFrom));
+  if (dateTo) conditions.push(lte(appointments.date, dateTo));
   if (query.q) {
     const pattern = `%${query.q}%`;
     conditions.push(

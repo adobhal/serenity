@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Table, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, message } from 'antd';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { BILL_ITEM_TYPES } from '@whrep/contracts';
@@ -43,6 +43,9 @@ export function ProjectsListPage() {
   const [params, setParams] = useSearchParams();
   const warehouseId = params.get('warehouse_id') ?? '';
   const sentToBill = params.get('sent_to_bill') ?? '';
+  const dateFrom = params.get('date_from') ?? '';
+  const dateTo = params.get('date_to') ?? '';
+  const allDates = params.get('all_dates') === 'true';
   const q = params.get('q') ?? '';
   const page = Number(params.get('page') ?? 1);
   const [markTarget, setMarkTarget] = useState<ProjectRow | null>(null);
@@ -50,11 +53,14 @@ export function ProjectsListPage() {
 
   const { data: whData } = useWarehousesLookup(true);
   const { data, isLoading } = useQuery({
-    queryKey: ['projects', warehouseId, sentToBill, q, page],
+    queryKey: ['projects', warehouseId, sentToBill, dateFrom, dateTo, allDates, q, page],
     queryFn: () =>
       api.get<ListResponse<ProjectRow>>('/projects', {
         warehouse_id: warehouseId || undefined,
         sent_to_bill: sentToBill || undefined,
+        date_from: !allDates ? dateFrom || undefined : undefined,
+        date_to: !allDates ? dateTo || undefined : undefined,
+        all_dates: allDates ? 'true' : undefined,
         q: q || undefined,
         page,
       }),
@@ -99,6 +105,23 @@ export function ProjectsListPage() {
             { label: 'Unbilled', value: 'false' },
           ]}
         />
+        <Input
+          type="date"
+          disabled={allDates}
+          value={dateFrom}
+          onChange={(e) => setParam('date_from', e.target.value)}
+          style={{ width: 150 }}
+        />
+        <Input
+          type="date"
+          disabled={allDates}
+          value={dateTo}
+          onChange={(e) => setParam('date_to', e.target.value)}
+          style={{ width: 150 }}
+        />
+        <Checkbox checked={allDates} onChange={(e) => setParam('all_dates', e.target.checked ? 'true' : '')}>
+          All dates
+        </Checkbox>
         <Input.Search
           placeholder="Client, notes, lead"
           defaultValue={q}
@@ -137,6 +160,49 @@ export function ProjectsListPage() {
                     Mark Billed
                   </Button>
                 )}
+                {hasPermission('projects.manage') &&
+                  hasPermission('billing.lock.override') &&
+                  r.billed_manually &&
+                  !r.invoice_id && (
+                    <Popconfirm
+                      title="Unmark this project as billed?"
+                      onConfirm={async () => {
+                        try {
+                          await api.patch(`/projects/${r.id}`, {
+                            version: r.version,
+                            unmark_billed: true,
+                          });
+                          message.success('Project unmarked as billed.');
+                          qc.invalidateQueries({ queryKey: ['projects'] });
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : 'Failed to unmark billed.');
+                        }
+                      }}
+                    >
+                      <Button size="small" type="link">
+                        Unmark Billed
+                      </Button>
+                    </Popconfirm>
+                  )}
+                {hasPermission('projects.manage') &&
+                  (!r.billed_manually || hasPermission('billing.lock.override')) && (
+                    <Popconfirm
+                      title="Delete this project?"
+                      onConfirm={async () => {
+                        try {
+                          await api.delete(`/projects/${r.id}`);
+                          message.success('Project deleted.');
+                          qc.invalidateQueries({ queryKey: ['projects'] });
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : 'Failed to delete project.');
+                        }
+                      }}
+                    >
+                      <Button size="small" type="link" danger>
+                        Delete
+                      </Button>
+                    </Popconfirm>
+                  )}
               </Space>
             ),
           },
@@ -160,10 +226,15 @@ export function ProjectsListPage() {
           layout="vertical"
           onFinish={async (vals) => {
             if (!markTarget) return;
-            await api.post(`/projects/${markTarget.id}/mark-billed`, vals);
-            message.success('Project marked as billed.');
-            setMarkTarget(null);
-            qc.invalidateQueries({ queryKey: ['projects'] });
+            try {
+              await api.post(`/projects/${markTarget.id}/mark-billed`, vals);
+              message.success('Project marked as billed.');
+              setMarkTarget(null);
+              markForm.resetFields();
+              qc.invalidateQueries({ queryKey: ['projects'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to mark project billed.');
+            }
           }}
         >
           <Form.Item name="invoice_detail" label="Bill.com Invoice Number" rules={[{ required: true }]}>
@@ -178,13 +249,19 @@ export function ProjectsListPage() {
 export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { me, hasPermission } = useAuth();
   const qc = useQueryClient();
   const [form] = Form.useForm();
   const [newItemOpen, setNewItemOpen] = useState(false);
   const [newItemForm] = Form.useForm();
 
+  const canAssignLead = hasPermission('projects.lead.assign');
   const { data: whData } = useWarehousesLookup(true);
+  const { data: staffUsers } = useQuery({
+    queryKey: ['users-lookup'],
+    enabled: canAssignLead,
+    queryFn: () => api.get<{ items: Array<{ id: number; name: string; email: string }> }>('/users/lookup'),
+  });
   const { data: billCustomers } = useQuery({
     queryKey: ['bill-customers'],
     queryFn: () => api.get<{ items: BillCustomer[] }>('/bill/customers'),
@@ -202,7 +279,10 @@ export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
   React.useEffect(() => {
     if (existing) form.setFieldsValue(existing);
-  }, [existing, form]);
+    else if (mode === 'create' && me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1) {
+      form.setFieldValue('warehouse_id', me.assigned_warehouses[0]!.id);
+    }
+  }, [existing, form, me, mode]);
 
   const itemsWatch = (Form.useWatch('items', form) as Array<{ quantity?: number; unit_price?: number }>) ?? [];
   const runningTotal = itemsWatch.reduce(
@@ -216,7 +296,17 @@ export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
       loading={isLoading}
       extra={
         <Space>
-          <Button onClick={() => api.get('/bill/items', { force_refresh: 'true' }).then(() => refetchItems())}>
+          <Button
+            onClick={async () => {
+              try {
+                await api.get('/bill/items', { force_refresh: 'true' });
+                await refetchItems();
+                message.success('Bill.com items refreshed.');
+              } catch (err) {
+                message.error(err instanceof Error ? err.message : 'Failed to refresh Bill.com items.');
+              }
+            }}
+          >
             Refresh Bill.com Items
           </Button>
           {hasPermission('bill.catalog.manage') && (
@@ -260,15 +350,31 @@ export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
               showSearch
               optionFilterProp="label"
               style={{ width: 260 }}
+              disabled={mode === 'edit' && Boolean(existing?.invoice_id)}
               options={(billCustomers?.items ?? []).map((c) => ({ label: c.name, value: c.id }))}
             />
           </Form.Item>
           <Form.Item name="warehouse_id" label="Warehouse" rules={[{ required: true }]}>
             <Select
               style={{ width: 200 }}
+              disabled={
+                (mode === 'edit' && Boolean(existing?.invoice_id)) ||
+                (me?.warehouse_scope === 'restricted' && me.assigned_warehouses.length === 1)
+              }
               options={(whData?.items ?? []).map((w) => ({ label: w.name, value: w.id }))}
             />
           </Form.Item>
+          {canAssignLead && (
+            <Form.Item name="lead_user_id" label="Project Lead">
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                style={{ width: 220 }}
+                options={(staffUsers?.items ?? []).map((u) => ({ label: u.name, value: u.id }))}
+              />
+            </Form.Item>
+          )}
           <Form.Item name="due_date" label="Due Date">
             <Input type="date" />
           </Form.Item>
@@ -329,11 +435,15 @@ export function ProjectFormPage({ mode }: { mode: 'create' | 'edit' }) {
           layout="vertical"
           initialValues={{ type: 'SERVICE' }}
           onFinish={async (vals) => {
-            await api.post('/bill/items', vals);
-            message.success('Bill.com item created.');
-            setNewItemOpen(false);
-            newItemForm.resetFields();
-            qc.invalidateQueries({ queryKey: ['bill-items'] });
+            try {
+              await api.post('/bill/items', vals);
+              message.success('Bill.com item created.');
+              setNewItemOpen(false);
+              newItemForm.resetFields();
+              qc.invalidateQueries({ queryKey: ['bill-items'] });
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : 'Failed to create Bill.com item.');
+            }
           }}
         >
           <Form.Item name="name" label="Item Name (max 50 chars)" rules={[{ required: true }]}>

@@ -21,7 +21,8 @@ export function shouldQueueAsyncExport(
   const days = countInclusiveDays(dateFrom, dateTo);
   if (days !== null && days > ASYNC_MIN_DAYS) return true;
   const view = listView?.trim().toLowerCase();
-  if (view && view !== 'today' && !dateFrom && !dateTo) return true;
+  if (view === 'today') return false;
+  if (!dateFrom || !dateTo) return true;
   return false;
 }
 
@@ -31,17 +32,21 @@ export async function runSyncOrQueueExport(
   downloadPath: string,
   fallbackFilename: string,
 ): Promise<void> {
-  const dateFrom = filters.date_from as string | undefined;
-  const dateTo = filters.date_to as string | undefined;
-  const view = filters.view as string | undefined;
-  if (shouldQueueAsyncExport(dateFrom, dateTo, false, view)) {
-    await queueExportJob(kind, filters);
-    return;
+  try {
+    const dateFrom = filters.date_from as string | undefined;
+    const dateTo = filters.date_to as string | undefined;
+    const view = filters.view as string | undefined;
+    if (shouldQueueAsyncExport(dateFrom, dateTo, false, view)) {
+      await queueExportJob(kind, filters);
+      return;
+    }
+    await api.download(downloadPath, {
+      query: filters as Record<string, string | number | boolean | null | undefined>,
+      fallbackFilename,
+    });
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Export failed.');
   }
-  await api.download(downloadPath, {
-    query: filters as Record<string, string | number | boolean | null | undefined>,
-    fallbackFilename,
-  });
 }
 
 export async function queueExportJob(

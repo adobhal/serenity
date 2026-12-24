@@ -34,7 +34,12 @@ async function main() {
     podStorage: new S3PodStorage(config),
     billClient: new LiveBillClient(config, redis),
     extensivClient: new LiveExtensivClient(config, redis),
-    eventStream: new RedisEventStreamAdapter(redis, config.EVENT_STREAM_KEY),
+    eventStream: new RedisEventStreamAdapter(
+      redis,
+      config.EVENT_STREAM_KEY,
+      1_000_000,
+      config.EVENT_STREAM_GROUP,
+    ),
   });
 
   const shutdown = async () => {

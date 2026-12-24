@@ -95,9 +95,33 @@ function createConsumerMockDb() {
               }
               return Promise.resolve([]);
             },
+            onConflictDoUpdate() {
+              if (table === wmsEvents) {
+                insertedEvents.push(...rows);
+                return {
+                  returning() {
+                    return Promise.resolve(
+                      rows.map((row) => {
+                        nextEventId += 1;
+                        return {
+                          id: nextEventId,
+                          wmsConnectionId: row.wmsConnectionId,
+                          externalEventId: row.externalEventId,
+                          occurredAt: row.occurredAt,
+                        };
+                      }),
+                    );
+                  },
+                };
+              }
+              return Promise.resolve([]);
+            },
           };
         },
       };
+    },
+    async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      return fn(db);
     },
   };
 
@@ -163,5 +187,38 @@ describe('processWmsEventBatch', () => {
       unitPrice: '18.00',
       total: '180.00',
     });
+  });
+
+  it('dead-letters matched events that are missing a resolved warehouse or Bill.com customer ID', async () => {
+    const { db, insertedEvents, insertedCharges } = createConsumerMockDb();
+    const summary = await processWmsEventBatch(db, [
+      {
+        streamId: '3-0',
+        wmsConnectionId: 1,
+        envelope: {
+          external_event_id: 'evt-missing-wh',
+          event_type: 'inbound.received',
+          warehouse_external_id: 'UNKNOWN-WH',
+          customer_external_id: 'APXA',
+          occurred_at: '2026-12-24T12:10:00.000Z',
+          schema_version: '1.0',
+          payload: { load_type: 'palletized', pallets: 5 },
+        },
+      },
+    ]);
+    expect(summary).toEqual({
+      processed: 1,
+      classified: 0,
+      unclassified: 0,
+      deadLetter: 1,
+    });
+    expect(insertedEvents).toHaveLength(1);
+    expect(insertedEvents[0]).toMatchObject({
+      processingStatus: 'dead_letter',
+      billingCategoryId: null,
+      billingCodeId: null,
+      matchedRuleId: null,
+    });
+    expect(insertedCharges).toHaveLength(0);
   });
 });

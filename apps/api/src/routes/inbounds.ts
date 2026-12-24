@@ -23,6 +23,10 @@ import {
   requireStaffPermissions,
   resolveWarehouseForWrite,
 } from '../middleware/auth.js';
+import {
+  shouldForceAsyncExport,
+  SYNC_EXPORT_MAX_ROWS,
+} from '../lib/export-async-policy.js';
 import { inboundViewUsesTodayOpenFilter, normalizeInboundListView } from '../lib/inbound-list-view.js';
 
 function buildInboundConditions(
@@ -152,7 +156,24 @@ export async function registerInboundRoutes(app: FastifyInstance, ctx: AppContex
 
     const raw = request.query as Record<string, string | undefined>;
     const allowedWh = getAllowedWarehouseIds(request.auth!);
+    const view = normalizeInboundListView(raw.view);
+    if (shouldForceAsyncExport(raw.date_from, raw.date_to, view)) {
+      throw Errors.conflict(
+        'Export range is too large or unbounded for synchronous download. Queue an async export via POST /exports/inbounds.',
+      );
+    }
     const whereClause = buildInboundConditions(raw, allowedWh, ctx.config.APP_TIMEZONE);
+
+    const [{ total } = { total: 0 }] = await ctx.db
+      .select({ total: count() })
+      .from(appointments)
+      .innerJoin(customers, eq(appointments.customerId, customers.id))
+      .where(whereClause);
+    if (total > SYNC_EXPORT_MAX_ROWS) {
+      throw Errors.conflict(
+        `Export matches ${total} rows (limit ${SYNC_EXPORT_MAX_ROWS}). Queue an async export via POST /exports/inbounds.`,
+      );
+    }
 
     const rows = await ctx.db
       .select({

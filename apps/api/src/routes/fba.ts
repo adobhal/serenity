@@ -16,6 +16,7 @@ import {
   warehouses,
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
+import { shouldForceAsyncExport, SYNC_EXPORT_MAX_ROWS } from '../lib/export-async-policy.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { Errors } from '../lib/errors.js';
 import {
@@ -24,6 +25,71 @@ import {
   requireStaffPermissions,
   resolveWarehouseForWrite,
 } from '../middleware/auth.js';
+
+type FbaSkuInput = {
+  id?: number;
+  sku: string;
+  quantity: number;
+  box_size: string;
+  box_weight_lb: number;
+  qty_per_box: number;
+  boxes: number;
+};
+
+function fbaSkuInsertRow(removalId: number, s: FbaSkuInput) {
+  return {
+    removalId,
+    sku: s.sku,
+    quantity: s.quantity,
+    boxSize: s.box_size,
+    boxWeightLb: s.box_weight_lb.toFixed(2),
+    qtyPerBox: s.qty_per_box,
+    boxes: s.boxes,
+  };
+}
+
+type SkuWriteExecutor = Pick<AppContext['db'], 'select' | 'insert' | 'update' | 'delete'>;
+
+async function syncFbaRemovalSkus(
+  tx: SkuWriteExecutor,
+  removalId: number,
+  bodySkus: FbaSkuInput[],
+): Promise<void> {
+  const currentSkus = await tx
+    .select()
+    .from(fbaRemovalSkus)
+    .where(eq(fbaRemovalSkus.removalId, removalId));
+  const incomingIds = new Set(bodySkus.map((s) => s.id).filter((v): v is number => !!v));
+  const removeIds = currentSkus.filter((cur) => !incomingIds.has(cur.id)).map((cur) => cur.id);
+  if (removeIds.length > 0) {
+    await tx.delete(fbaRemovalSkus).where(inArray(fbaRemovalSkus.id, removeIds));
+  }
+
+  const newRows = bodySkus.filter((s) => !s.id).map((s) => fbaSkuInsertRow(removalId, s));
+  if (newRows.length > 0) {
+    await tx.insert(fbaRemovalSkus).values(newRows);
+  }
+
+  const updates = bodySkus.filter((s): s is FbaSkuInput & { id: number } => !!s.id);
+  if (updates.length > 0) {
+    await Promise.all(
+      updates.map((s) =>
+        tx
+          .update(fbaRemovalSkus)
+          .set({
+            sku: s.sku,
+            quantity: s.quantity,
+            boxSize: s.box_size,
+            boxWeightLb: s.box_weight_lb.toFixed(2),
+            qtyPerBox: s.qty_per_box,
+            boxes: s.boxes,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(fbaRemovalSkus.id, s.id), eq(fbaRemovalSkus.removalId, removalId))),
+      ),
+    );
+  }
+}
 
 export async function registerFbaRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   app.get('/fba-removals', { preHandler: requireStaffPermissions('fba.view') }, async (request) => {
@@ -142,6 +208,22 @@ export async function registerFbaRoutes(app: FastifyInstance, ctx: AppContext): 
       }
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      if (shouldForceAsyncExport(raw.date_from, raw.date_to, undefined)) {
+        throw Errors.conflict(
+          'SKU report date range is too large for synchronous download. Narrow the date filter or export in smaller ranges.',
+        );
+      }
+      const [{ total } = { total: 0 }] = await ctx.db
+        .select({ total: count() })
+        .from(fbaRemovals)
+        .innerJoin(fbaRemovalSkus, eq(fbaRemovalSkus.removalId, fbaRemovals.id))
+        .where(whereClause);
+      if (total > SYNC_EXPORT_MAX_ROWS) {
+        throw Errors.conflict(
+          `SKU report matches ${total} rows (limit ${SYNC_EXPORT_MAX_ROWS}). Narrow filters and retry.`,
+        );
+      }
+
       const rows = await ctx.db
         .select({
           customerName: customers.name,
@@ -306,22 +388,11 @@ export async function registerFbaRoutes(app: FastifyInstance, ctx: AppContext): 
         })
         .returning();
 
-      const insertedSkus = [];
-      for (const s of body.skus) {
-        const [row] = await tx
-          .insert(fbaRemovalSkus)
-          .values({
-            removalId: rem!.id,
-            sku: s.sku,
-            quantity: s.quantity,
-            boxSize: s.box_size,
-            boxWeightLb: s.box_weight_lb.toFixed(2),
-            qtyPerBox: s.qty_per_box,
-            boxes: s.boxes,
-          })
-          .returning();
-        insertedSkus.push(row!);
-      }
+      const skuRows = body.skus.map((s) => fbaSkuInsertRow(rem!.id, s));
+      const insertedSkus =
+        skuRows.length > 0
+          ? await tx.insert(fbaRemovalSkus).values(skuRows).returning()
+          : [];
       return { ...rem!, skus: insertedSkus };
     });
 
@@ -370,46 +441,7 @@ export async function registerFbaRoutes(app: FastifyInstance, ctx: AppContext): 
       }
 
       if (body.skus) {
-        const currentSkus = await tx
-          .select()
-          .from(fbaRemovalSkus)
-          .where(eq(fbaRemovalSkus.removalId, id));
-        const incomingIds = new Set(body.skus.map((s) => s.id).filter((v): v is number => !!v));
-
-        // Remove SKUs omitted from edit (cascade removes their receipts)
-        for (const cur of currentSkus) {
-          if (!incomingIds.has(cur.id)) {
-            await tx.delete(fbaRemovalSkus).where(eq(fbaRemovalSkus.id, cur.id));
-          }
-        }
-
-        // Upsert remaining/new SKUs
-        for (const s of body.skus) {
-          if (s.id) {
-            await tx
-              .update(fbaRemovalSkus)
-              .set({
-                sku: s.sku,
-                quantity: s.quantity,
-                boxSize: s.box_size,
-                boxWeightLb: s.box_weight_lb.toFixed(2),
-                qtyPerBox: s.qty_per_box,
-                boxes: s.boxes,
-                updatedAt: new Date(),
-              })
-              .where(and(eq(fbaRemovalSkus.id, s.id), eq(fbaRemovalSkus.removalId, id)));
-          } else {
-            await tx.insert(fbaRemovalSkus).values({
-              removalId: id,
-              sku: s.sku,
-              quantity: s.quantity,
-              boxSize: s.box_size,
-              boxWeightLb: s.box_weight_lb.toFixed(2),
-              qtyPerBox: s.qty_per_box,
-              boxes: s.boxes,
-            });
-          }
-        }
+        await syncFbaRemovalSkus(tx, id, body.skus);
       }
 
       return rows[0]!;

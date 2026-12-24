@@ -5,7 +5,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type ListResponse } from '@whrep/api-client';
 import { FBA_STANDARD_BOX_SIZES } from '@whrep/contracts';
 import { StatusTag, formatDateMMDDYYYY, useAuth } from '@whrep/ui';
-import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { CustomerLookupSelect } from '../../components/LookupSelect.js';
+import { useWarehousesLookup } from '../../hooks/useLookups.js';
 
 // ======================== FBA REMOVALS ========================
 interface FbaRemovalRow {
@@ -167,7 +168,6 @@ export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [form] = Form.useForm();
-  const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
   const { data: existing, isLoading } = useQuery({
     queryKey: ['fba-removal', id],
@@ -206,7 +206,7 @@ export function FbaFormPage({ mode }: { mode: 'create' | 'edit' }) {
       >
         <Space wrap>
           <Form.Item name="customer_id" label="Customer" rules={[{ required: true }]}>
-            <Select style={{ width: 240 }} options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))} />
+            <CustomerLookupSelect style={{ width: 240 }} />
           </Form.Item>
           <Form.Item name="warehouse_id" label="Warehouse" rules={[{ required: true }]}>
             <Select style={{ width: 200 }} options={(whData?.items ?? []).map((w) => ({ label: w.name, value: w.id }))} />

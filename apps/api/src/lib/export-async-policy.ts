@@ -1,4 +1,6 @@
 export const EXPORT_ASYNC_MIN_RANGE_DAYS = 62;
+/** Maximum rows returned by synchronous CSV export endpoints. */
+export const SYNC_EXPORT_MAX_ROWS = 15_000;
 
 export function countDaysInclusive(from?: string, to?: string): number | null {
   if (!from || !to) return null;
@@ -16,4 +18,16 @@ export function shouldUseAsyncExport(
   if (forceAsync) return true;
   const days = countDaysInclusive(dateFrom, dateTo);
   return days !== null && days > EXPORT_ASYNC_MIN_RANGE_DAYS;
+}
+
+/** Unbounded list exports (no date range) must use the async job pipeline. */
+export function shouldForceAsyncExport(
+  dateFrom?: string,
+  dateTo?: string,
+  listView?: string,
+): boolean {
+  if (shouldUseAsyncExport(dateFrom, dateTo)) return true;
+  const view = listView?.trim().toLowerCase();
+  if (view && view !== 'today' && !dateFrom && !dateTo) return true;
+  return false;
 }

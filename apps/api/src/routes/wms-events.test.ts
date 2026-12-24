@@ -68,6 +68,7 @@ describe('WMS event ingestion HMAC auth & stream backpressure', () => {
     const ctx: AppContext = {
       config,
       db: createWmsMockDb(webhookSecretCiphertext) as unknown as AppContext['db'],
+      readDb: createWmsMockDb(webhookSecretCiphertext) as unknown as AppContext['readDb'],
       pool: { query: async () => ({ rows: [{ ok: 1 }] }) } as unknown as AppContext['pool'],
       redis: null,
       sessionStore: new InMemorySessionStore(),

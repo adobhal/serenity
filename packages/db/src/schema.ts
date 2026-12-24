@@ -328,7 +328,7 @@ export const wmsConnections = pgTable('wms_connections', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 120 }).notNull().unique(),
   providerType: varchar('provider_type', { length: 64 }).notNull(),
-  webhookSecretHash: varchar('webhook_secret_hash', { length: 128 }),
+  webhookSecretCiphertext: text('webhook_secret_ciphertext'),
   status: varchar('status', { length: 16 }).notNull().default('active'),
   config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

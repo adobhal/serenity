@@ -131,9 +131,7 @@ export function App() {
       <Route path="/login" element={<PortalLoginPage />} />
       <Route path="/reset-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password/complete" element={<TokenPasswordSetupPage mode="reset" />} />
-      <Route path="/reset-password/:uid/:token" element={<TokenPasswordSetupPage mode="reset" />} />
       <Route path="/accept-invite" element={<TokenPasswordSetupPage mode="invite" />} />
-      <Route path="/accept-invite/:uid/:token" element={<TokenPasswordSetupPage mode="invite" />} />
 
       <Route element={<PortalShell />}>
         <Route path="/" element={<Navigate to={me ? me.landing_path : '/login'} replace />} />

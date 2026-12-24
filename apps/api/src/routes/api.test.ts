@@ -32,6 +32,7 @@ interface MockUserRecord {
   warehouseScope: 'all' | 'restricted';
   customerId: number | null;
   isActive: boolean;
+  updatedAt: Date;
 }
 
 const mockUsers: MockUserRecord[] = [
@@ -45,6 +46,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 2,
@@ -56,6 +58,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'restricted',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 3,
@@ -67,6 +70,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 4,
@@ -78,6 +82,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 5,
@@ -89,6 +94,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: 100,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
 ];
 

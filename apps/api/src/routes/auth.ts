@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import {
   changePasswordSchema,
@@ -6,7 +6,6 @@ import {
   getLandingPath,
   googleLoginSchema,
   loginRequestSchema,
-  resetPasswordSchema,
   tokenPasswordConsumeSchema,
 } from '@whrep/contracts';
 import { customers, passwordTokens, users } from '@whrep/db';
@@ -19,7 +18,9 @@ import {
   sha256Hex,
   verifyPassword,
 } from '../lib/password.js';
-import { getSessionCookieName } from '../lib/sessions.js';
+import type { AppSessionSurface } from '../lib/app-session-surface.js';
+import { buildSessionAuthSnapshot } from '../lib/auth-snapshot.js';
+import { clearAllSessionCookies, setSessionCookie } from '../lib/sessions.js';
 import { requireSignedIn } from '../middleware/auth.js';
 
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -64,27 +65,6 @@ export async function issuePasswordToken(
   });
 
   return { rawToken, expiresAt };
-}
-
-function setSessionCookie(reply: FastifyReply, sessionId: string, secure: boolean): void {
-  const name = getSessionCookieName(secure);
-  reply.setCookie(name, sessionId, {
-    path: '/',
-    httpOnly: true,
-    secure,
-    sameSite: 'lax',
-    maxAge: 12 * 60 * 60,
-  });
-}
-
-function clearSessionCookie(reply: FastifyReply, secure: boolean): void {
-  const name = getSessionCookieName(secure);
-  reply.clearCookie(name, {
-    path: '/',
-    httpOnly: true,
-    secure,
-    sameSite: 'lax',
-  });
 }
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -166,7 +146,12 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     await ctx.db.update(users).set(updates).where(eq(users.id, user.id));
 
     const session = await ctx.sessionStore.create(user.id, user.userType as 'staff' | 'customer');
-    setSessionCookie(reply, session.sessionId, ctx.config.COOKIE_SECURE);
+    const cookieSurface: AppSessionSurface = user.userType === 'customer' ? 'portal' : 'staff';
+    setSessionCookie(reply, session.sessionId, ctx.config.COOKIE_SECURE, cookieSurface);
+    const snapshot = await buildSessionAuthSnapshot(ctx.db, user.id);
+    if (snapshot) {
+      await ctx.sessionStore.attachAuthSnapshot(session.sessionId, snapshot);
+    }
 
     await writeAuditLog(ctx.db, {
       actorUserId: user.id,
@@ -210,7 +195,11 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
       .where(eq(users.id, user.id));
 
     const session = await ctx.sessionStore.create(user.id, 'staff');
-    setSessionCookie(reply, session.sessionId, ctx.config.COOKIE_SECURE);
+    setSessionCookie(reply, session.sessionId, ctx.config.COOKIE_SECURE, 'staff');
+    const snapshot = await buildSessionAuthSnapshot(ctx.db, user.id);
+    if (snapshot) {
+      await ctx.sessionStore.attachAuthSnapshot(session.sessionId, snapshot);
+    }
 
     await writeAuditLog(ctx.db, {
       actorUserId: user.id,
@@ -229,7 +218,7 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     if (request.auth?.sessionId) {
       await ctx.sessionStore.destroy(request.auth.sessionId);
     }
-    clearSessionCookie(reply, ctx.config.COOKIE_SECURE);
+    clearAllSessionCookies(reply, ctx.config.COOKIE_SECURE);
     await writeAuditLog(ctx.db, {
       actorUserId: request.auth?.userId ?? null,
       actorEmail: request.auth?.email ?? null,
@@ -301,54 +290,26 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     const rl = await ctx.rateLimiter.consume(`token-set:${request.ip}`, 10, 15 * 60);
     if (!rl.allowed) throw Errors.tooManyRequests();
 
-    const tokenOnly = tokenPasswordConsumeSchema.safeParse(request.body);
-    let token: string;
-    let password: string;
-    let userId: number;
-
-    if (tokenOnly.success) {
-      token = tokenOnly.data.token;
-      password = tokenOnly.data.password;
-      const tokenHash = sha256Hex(token);
-      const [tok] = await ctx.db
-        .select()
-        .from(passwordTokens)
-        .where(
-          and(
-            eq(passwordTokens.tokenHash, tokenHash),
-            eq(passwordTokens.purpose, expectedPurpose),
-            isNull(passwordTokens.usedAt),
-            gt(passwordTokens.expiresAt, new Date()),
-          ),
-        )
-        .limit(1);
-      if (!tok) {
-        throw Errors.badRequest('This link is invalid or has expired.');
-      }
-      userId = tok.userId;
-    } else {
-      const body = resetPasswordSchema.parse(request.body);
-      token = body.token;
-      password = body.password;
-      userId = body.uid;
-      const tokenHash = sha256Hex(token);
-      const [tok] = await ctx.db
-        .select()
-        .from(passwordTokens)
-        .where(
-          and(
-            eq(passwordTokens.userId, userId),
-            eq(passwordTokens.tokenHash, tokenHash),
-            eq(passwordTokens.purpose, expectedPurpose),
-            isNull(passwordTokens.usedAt),
-            gt(passwordTokens.expiresAt, new Date()),
-          ),
-        )
-        .limit(1);
-      if (!tok) {
-        throw Errors.badRequest('This link is invalid or has expired.');
-      }
+    const body = tokenPasswordConsumeSchema.parse(request.body);
+    const token = body.token;
+    const password = body.password;
+    const tokenHash = sha256Hex(token);
+    const [tok] = await ctx.db
+      .select()
+      .from(passwordTokens)
+      .where(
+        and(
+          eq(passwordTokens.tokenHash, tokenHash),
+          eq(passwordTokens.purpose, expectedPurpose),
+          isNull(passwordTokens.usedAt),
+          gt(passwordTokens.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+    if (!tok) {
+      throw Errors.badRequest('This link is invalid or has expired.');
     }
+    const userId = tok.userId;
 
     const [user] = await ctx.db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user || !user.isActive) {
@@ -356,7 +317,6 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     }
 
     const newHash = await hashPassword(password);
-    const tokenHash = sha256Hex(token);
     await ctx.db.transaction(async (tx) => {
       await tx
         .update(passwordTokens)

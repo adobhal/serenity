@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_BUSINESS_TIMEZONE } from '@whrep/contracts';
+import { assertProductionRedisUrl } from './lib/redis-production.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
@@ -10,6 +11,7 @@ const envSchema = z.object({
   PORTAL_APP_URL: z.string().default('http://localhost:5174'),
 
   SESSION_SECRET: z.string().min(16).default('dev-only-session-secret-min-32-chars'),
+  WMS_WEBHOOK_ENCRYPTION_KEY: z.string().optional().default(''),
   /** Fastify trustProxy hop count; use 1 behind a single reverse proxy in production. */
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   COOKIE_SECURE: z
@@ -74,9 +76,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!env.S3_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY === 'minioadmin') {
       missing.push('S3_SECRET_ACCESS_KEY');
     }
+    if (!env.WMS_WEBHOOK_ENCRYPTION_KEY?.trim() || env.WMS_WEBHOOK_ENCRYPTION_KEY.trim().length < 16) {
+      missing.push('WMS_WEBHOOK_ENCRYPTION_KEY (min 16 chars)');
+    }
     if (missing.length > 0) {
       throw new Error(`Missing required production secrets: ${missing.join(', ')}`);
     }
+    assertProductionRedisUrl(parsed.REDIS_URL);
   }
   return parsed;
 }

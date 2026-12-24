@@ -19,7 +19,7 @@ import {
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { decryptSecretAtRest, encryptSecretAtRest } from '../lib/field-encryption.js';
+import { decryptWebhookSecret, encryptWebhookSecret } from '../lib/webhook-encryption.js';
 import { Errors } from '../lib/errors.js';
 import { timingSafeEqualStr } from '../lib/password.js';
 import { requireStaffPermissions } from '../middleware/auth.js';
@@ -52,7 +52,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       if (
         typeof sigHeader !== 'string' ||
         typeof tsHeader !== 'string' ||
-        !conn.webhookSecretHash
+        !conn.webhookSecretCiphertext
       ) {
         throw Errors.unauthorized('Valid Bearer API key or HMAC webhook signature required.');
       }
@@ -60,10 +60,13 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
         throw Errors.unauthorized('Webhook timestamp outside allowed 5-minute replay window.');
       }
-      const signingSecret = decryptSecretAtRest(conn.webhookSecretHash, ctx.config.SESSION_SECRET);
+      const signingSecret = decryptWebhookSecret(conn.webhookSecretCiphertext, ctx.config);
+      const rawPayload = request.rawBody?.length
+        ? request.rawBody.toString('utf8')
+        : JSON.stringify(request.body ?? {});
       const expected = crypto
         .createHmac('sha256', signingSecret)
-        .update(`${tsHeader}.${JSON.stringify(request.body ?? {})}`)
+        .update(`${tsHeader}.${rawPayload}`)
         .digest('hex');
       if (!timingSafeEqualStr(sigHeader, expected)) {
         throw Errors.unauthorized('Invalid webhook signature.');
@@ -121,8 +124,8 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         .values({
           name: body.name,
           providerType: body.provider_type,
-          webhookSecretHash: body.webhook_secret?.trim()
-            ? encryptSecretAtRest(body.webhook_secret.trim(), ctx.config.SESSION_SECRET)
+          webhookSecretCiphertext: body.webhook_secret?.trim()
+            ? encryptWebhookSecret(body.webhook_secret.trim(), ctx.config)
             : null,
           status: body.status,
           config: body.config,
@@ -137,7 +140,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         requestId: request.id,
         ipAddress: request.ip,
       });
-      const { webhookSecretHash: _webhookSecret, ...safeCreated } = created!;
+      const { webhookSecretCiphertext: _webhookSecret, ...safeCreated } = created!;
       return reply.status(201).send(safeCreated);
     },
   );
@@ -157,8 +160,8 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       if (body.config !== undefined) patch.config = body.config;
       if (body.webhook_secret !== undefined) {
         const trimmed = body.webhook_secret.trim();
-        patch.webhookSecretHash = trimmed
-          ? encryptSecretAtRest(trimmed, ctx.config.SESSION_SECRET)
+        patch.webhookSecretCiphertext = trimmed
+          ? encryptWebhookSecret(trimmed, ctx.config)
           : null;
       }
 
@@ -178,7 +181,7 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         ipAddress: request.ip,
       });
 
-      const { webhookSecretHash: _webhookSecret, ...safeUpdated } = updated!;
+      const { webhookSecretCiphertext: _webhookSecret, ...safeUpdated } = updated!;
       return safeUpdated;
     },
   );

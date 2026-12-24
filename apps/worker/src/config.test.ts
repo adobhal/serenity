@@ -20,7 +20,7 @@ describe('loadWorkerConfig', () => {
       loadWorkerConfig({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgres://prod/db',
-        REDIS_URL: 'redis://prod:6379',
+        REDIS_URL: 'rediss://:prod-redis-secret@redis.prod.example:6379',
         S3_ACCESS_KEY_ID: 'minioadmin',
         S3_SECRET_ACCESS_KEY: 'real-secret',
       }),
@@ -31,7 +31,7 @@ describe('loadWorkerConfig', () => {
     const cfg = loadWorkerConfig({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgres://prod/db',
-      REDIS_URL: 'redis://prod:6379',
+      REDIS_URL: 'rediss://:prod-redis-secret@redis.prod.example:6379',
       S3_ACCESS_KEY_ID: 'AKIAEXAMPLE',
       S3_SECRET_ACCESS_KEY: 'prod-secret-key',
       S3_FORCE_PATH_STYLE: 'false',

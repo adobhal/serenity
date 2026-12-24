@@ -157,6 +157,10 @@ export async function registerAdminProfileRoutes(app: FastifyInstance, ctx: AppC
         for (const code of nextPerms) {
           await tx.insert(profilePermissions).values({ profileId: id, permissionCode: code });
         }
+        await tx
+          .update(users)
+          .set({ updatedAt: new Date() })
+          .where(eq(users.profileId, id));
       }
     });
 

@@ -4,7 +4,7 @@ import { Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag
 import { useSearchParams } from 'react-router-dom';
 import { api, type ListResponse } from '@whrep/api-client';
 import { STAFF_PERMISSION_CODES } from '@whrep/contracts';
-import { StatusTag } from '@whrep/ui';
+import { StatusTag, useAuth } from '@whrep/ui';
 
 // ======================== JOBS & INTEGRATION HEALTH ========================
 interface JobRunRow {
@@ -18,6 +18,7 @@ interface JobRunRow {
 }
 
 export function JobsHealthPage() {
+  const { hasPermission } = useAuth();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const jobName = params.get('job_name') ?? '';
@@ -81,16 +82,18 @@ export function JobsHealthPage() {
       <Card
         title="Background Jobs"
         extra={
-          <Button
-            type="primary"
-            onClick={async () => {
-              await api.post('/jobs/backup/trigger', {});
-              message.success('Nightly backup queued.');
-              qc.invalidateQueries({ queryKey: ['job-runs'] });
-            }}
-          >
-            Queue manual Dropbox backup
-          </Button>
+          hasPermission('jobs.backup.trigger') ? (
+            <Button
+              type="primary"
+              onClick={async () => {
+                await api.post('/jobs/backup/trigger', {});
+                message.success('Nightly backup queued.');
+                qc.invalidateQueries({ queryKey: ['job-runs'] });
+              }}
+            >
+              Queue manual Dropbox backup
+            </Button>
+          ) : null
         }
       >
         <Space className="whrep-mb-16">

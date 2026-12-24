@@ -138,7 +138,10 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
       .send(obj.body);
   });
 
-  app.post('/jobs/backup/trigger', { preHandler: requireStaffPermissions('audit.view') }, async (request, reply) => {
+  app.post(
+    '/jobs/backup/trigger',
+    { preHandler: requireStaffPermissions('jobs.backup.trigger') },
+    async (request, reply) => {
     if (!ctx.redis) throw Errors.badGateway('Job queue is unavailable.');
     const queue = getScheduledQueue(ctx.redis);
     await queue.add('nightly_dropbox_backup', { manual: true, requestedBy: request.auth!.userId });
@@ -152,7 +155,8 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
       ipAddress: request.ip,
     });
     return reply.status(202).send({ ok: true, message: 'Nightly backup job queued.' });
-  });
+    },
+  );
 
   app.get('/integrations/health', { preHandler: requireStaffPermissions('audit.view') }, async () => {
     let bill: { ok: boolean; message: string; customer_count?: number } = {

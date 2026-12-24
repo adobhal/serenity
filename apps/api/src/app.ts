@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
@@ -22,6 +23,12 @@ import { registerWarehouseRoutes } from './routes/warehouses.js';
 import { registerWmsEventRoutes } from './routes/wms-events.js';
 import { registerOperationsRoutes } from './routes/operations.js';
 
+declare module 'fastify' {
+  interface FastifyRequest {
+    rawBody?: Buffer;
+  }
+}
+
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const app = Fastify({
     logger:
@@ -37,7 +44,13 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   await app.register(helmet, {
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+      },
+    },
   });
   await app.register(cookie, {
     secret: ctx.config.SESSION_SECRET,
@@ -59,6 +72,23 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     },
   });
 
+  app.addHook('preParsing', async (request, _reply, payload) => {
+    const pathOnly = request.url.split('?')[0] ?? '';
+    if (
+      request.method === 'POST' &&
+      /\/api\/v1\/integrations\/wms\/\d+\/events$/.test(pathOnly)
+    ) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of payload as AsyncIterable<Buffer | string>) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const raw = Buffer.concat(chunks);
+      request.rawBody = raw;
+      return Readable.from(raw);
+    }
+    return payload;
+  });
+
   // Resolve Redis session or scoped Bearer API key on every request
   app.addHook('onRequest', async (request) => {
     request.auth = (await resolveAuthContext(
@@ -66,6 +96,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       ctx.db,
       ctx.sessionStore,
       ctx.config.COOKIE_SECURE,
+      ctx.redis,
     )) ?? undefined;
   });
 

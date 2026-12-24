@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Descriptions, Form, Input, Result, Space, Spin, Tag, Typography, message } from 'antd';
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, setCsrfToken, type AuthMeResponse } from '@whrep/api-client';
 import { checkPasswordPolicy, type PermissionCode } from '@whrep/contracts';
 import { AuthScreen } from './auth-layout.js';
@@ -275,9 +275,8 @@ export function ForgotPasswordPage() {
 }
 
 export function TokenPasswordSetupPage({ mode }: { mode: 'invite' | 'reset' }) {
-  const { uid, token: legacyToken } = useParams<{ uid?: string; token?: string }>();
   const [searchParams] = useSearchParams();
-  const opaqueToken = searchParams.get('t') ?? legacyToken ?? '';
+  const opaqueToken = searchParams.get('t') ?? '';
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const password = Form.useWatch('password', form) ?? '';
@@ -286,11 +285,11 @@ export function TokenPasswordSetupPage({ mode }: { mode: 'invite' | 'reset' }) {
   const onFinish = async (values: { password: string }) => {
     try {
       const endpoint = mode === 'invite' ? '/auth/invite/accept' : '/auth/password/reset';
-      const body =
-        opaqueToken && !uid
-          ? { token: opaqueToken, password: values.password }
-          : { uid: Number(uid), token: opaqueToken, password: values.password };
-      await api.post(endpoint, body);
+      if (!opaqueToken) {
+        message.error('This link is invalid or has expired.');
+        return;
+      }
+      await api.post(endpoint, { token: opaqueToken, password: values.password });
       message.success('Password set successfully. Please sign in.');
       navigate('/login');
     } catch (err) {

@@ -5,6 +5,7 @@ import { wmsConnections } from '@whrep/db';
 import { InMemoryEventStreamAdapter } from '@whrep/events';
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
+import { encryptWebhookSecret } from '../lib/webhook-encryption.js';
 import type { AppContext } from '../context.js';
 import { InMemoryBillClient } from '../lib/bill-client.js';
 import { InMemoryEmailSender } from '../lib/email.js';
@@ -15,7 +16,7 @@ import { InMemoryPodStorage } from '../lib/storage.js';
 
 const WEBHOOK_SECRET = 'test-wms-webhook-signing-secret';
 
-function createWmsMockDb() {
+function createWmsMockDb(webhookSecretCiphertext: string) {
   return {
     select() {
       return {
@@ -35,7 +36,7 @@ function createWmsMockDb() {
                       id: 7,
                       name: 'Extensiv Test',
                       providerType: 'extensiv',
-                      webhookSecretHash: WEBHOOK_SECRET,
+                      webhookSecretCiphertext,
                       status: 'active',
                       config: {},
                     },
@@ -63,9 +64,10 @@ describe('WMS event ingestion HMAC auth & stream backpressure', () => {
       COOKIE_SECURE: 'false',
       EVENT_STREAM_MAX_LAG: '2',
     });
+    const webhookSecretCiphertext = encryptWebhookSecret(WEBHOOK_SECRET, config);
     const ctx: AppContext = {
       config,
-      db: createWmsMockDb() as unknown as AppContext['db'],
+      db: createWmsMockDb(webhookSecretCiphertext) as unknown as AppContext['db'],
       pool: { query: async () => ({ rows: [{ ok: 1 }] }) } as unknown as AppContext['pool'],
       redis: null,
       sessionStore: new InMemorySessionStore(),

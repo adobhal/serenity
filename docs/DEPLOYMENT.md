@@ -75,11 +75,12 @@ Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=product
 | Variable | Notes |
 | --- | --- |
 | `NODE_ENV` | `staging` or `production` (strict secret check runs on `production`) |
-| `SESSION_SECRET` | ≥ 32 chars (schema min 16), unique per environment, no `dev-only` prefix; also keys encryption for WMS webhook signing secrets at rest |
+| `SESSION_SECRET` | ≥ 32 chars (schema min 16), unique per environment, no `dev-only` prefix |
+| `WMS_WEBHOOK_ENCRYPTION_KEY` | Required in production; dedicated AES key for WMS webhook signing secrets at rest (falls back to `SESSION_SECRET` in dev only) |
 | `COOKIE_SECURE` | `true` when served over HTTPS (switches cookie name to `__Host-whrep_sid`) |
 | `TRUST_PROXY` | Number of reverse-proxy hops for `X-Forwarded-For` (typically `1` behind nginx) |
 | `DATABASE_URL` | PostgreSQL connection string |
-| `REDIS_URL` | Required for sessions, rate limits, BullMQ, and Redis Streams |
+| `REDIS_URL` | Required for sessions, rate limits, BullMQ, and Redis Streams; production must use authenticated remote Redis (not default localhost) |
 | `STAFF_APP_URL` / `PORTAL_APP_URL` | Canonical browser origins (invite/reset links) |
 | `S3_*` | Bucket, region, credentials, `S3_FORCE_PATH_STYLE` (`true` for MinIO/R2 path-style) |
 | `EMAIL_PROVIDER` + Mailgun or SMTP | `mailgun`, `smtp`, or `noop` |

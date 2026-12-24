@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_BUSINESS_TIMEZONE } from '@whrep/contracts';
+import { assertProductionRedisUrl } from './lib/redis-production.js';
 
 const workerEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
@@ -56,6 +57,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     if (missing.length > 0) {
       throw new Error(`Missing or insecure production worker config: ${missing.join(', ')}`);
     }
+    assertProductionRedisUrl(parsed.REDIS_URL);
   }
   return parsed;
 }

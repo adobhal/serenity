@@ -14,12 +14,17 @@ import { S3PodStorage } from './lib/storage.js';
 
 async function main() {
   const config = loadConfig();
-  const { db, pool } = createDb(config.DATABASE_URL);
+  const { db, pool, readDb, readPool } = createDb(config.DATABASE_URL, {
+    poolMax: config.DATABASE_POOL_MAX,
+    readUrl: config.DATABASE_READ_URL,
+    readPoolMax: config.DATABASE_READ_POOL_MAX,
+  });
   const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 
   const app = await buildApp({
     config,
     db,
+    readDb,
     pool,
     redis,
     sessionStore: new RedisSessionStore(redis),
@@ -29,7 +34,12 @@ async function main() {
     podStorage: new S3PodStorage(config),
     billClient: new LiveBillClient(config, redis),
     extensivClient: new LiveExtensivClient(config, redis),
-    eventStream: new RedisEventStreamAdapter(redis, config.EVENT_STREAM_KEY),
+    eventStream: new RedisEventStreamAdapter(
+      redis,
+      config.EVENT_STREAM_KEY,
+      1_000_000,
+      config.EVENT_STREAM_GROUP,
+    ),
   });
 
   const shutdown = async () => {
@@ -37,6 +47,7 @@ async function main() {
     await closeScheduledQueue();
     await redis.quit().catch(() => undefined);
     await pool.end().catch(() => undefined);
+    await readPool?.end().catch(() => undefined);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

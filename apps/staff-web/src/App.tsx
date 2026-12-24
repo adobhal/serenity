@@ -20,7 +20,7 @@ import {
 import { Avatar, Button, Divider, Dropdown, Form, Input, Layout, Menu, Spin, Tag, message } from 'antd';
 import { Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '@whrep/api-client';
-import { STAFF_PAGE_CATALOG, shouldShowStaffOpsSummary } from '@whrep/contracts';
+import { STAFF_PAGE_CATALOG, canAccessPageEntry, shouldShowStaffOpsSummary } from '@whrep/contracts';
 import {
   AccountPage,
   AuthScreen,
@@ -165,7 +165,7 @@ function StaffShell() {
   const groupedNav = React.useMemo(() => {
     const groups = new Map<string, Array<{ key: string; icon: React.ReactNode; label: string }>>();
     for (const entry of STAFF_PAGE_CATALOG) {
-      if (!entry.showInNav || !hasPermission(entry.permission)) continue;
+      if (!entry.showInNav || !canAccessPageEntry(entry, hasPermission)) continue;
       const gName = entry.navGroup ?? 'General';
       const arr = groups.get(gName) ?? [];
       arr.push({ key: entry.path, icon: NAV_ICONS[entry.path], label: entry.label });
@@ -290,8 +290,8 @@ export function App() {
     <Routes>
       <Route path="/login" element={<StaffLoginPage />} />
       <Route path="/reset-password" element={<ForgotPasswordPage />} />
-      <Route path="/reset-password/:uid/:token" element={<TokenPasswordSetupPage mode="reset" />} />
-      <Route path="/accept-invite/:uid/:token" element={<TokenPasswordSetupPage mode="invite" />} />
+      <Route path="/reset-password/complete" element={<TokenPasswordSetupPage mode="reset" />} />
+      <Route path="/accept-invite" element={<TokenPasswordSetupPage mode="invite" />} />
 
       <Route element={<StaffShell />}>
         <Route path="/" element={<Navigate to={me ? me.landing_path : '/login'} replace />} />
@@ -353,7 +353,18 @@ export function App() {
         <Route path="/access/profiles" element={<ProtectedRoute permission="access.profiles.view" userType="staff"><ProfilesListPage /></ProtectedRoute>} />
         <Route path="/access/profiles/:id" element={<ProtectedRoute permission="access.profiles.manage" userType="staff"><ProfileEditPage /></ProtectedRoute>} />
         <Route path="/access/api-keys" element={<ProtectedRoute permission="api_keys.manage" userType="staff"><ApiKeysPage /></ProtectedRoute>} />
-        <Route path="/access/jobs" element={<ProtectedRoute permission="audit.view" userType="staff"><JobsHealthPage /></ProtectedRoute>} />
+        <Route
+          path="/access/jobs"
+          element={
+            <ProtectedRoute
+              permission="audit.view"
+              anyPermissions={['audit.view', 'inbounds.export', 'outbounds.export', 'extensiv.export']}
+              userType="staff"
+            >
+              <JobsHealthPage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/access/audit" element={<ProtectedRoute permission="audit.view" userType="staff"><AuditLogPage /></ProtectedRoute>} />
 
         {/* Reports & Prospects */}

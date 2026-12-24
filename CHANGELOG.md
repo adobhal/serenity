@@ -4,6 +4,45 @@ All notable changes to the Serenity (Warehouse Republic operations) platform are
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is semantic when release tags are cut.
 
+## [1.2.0] — 2026-12-24
+
+### Added
+
+- **Database migrations**:
+  - `0002_webhook_secret_ciphertext.sql` — stores encrypted WMS webhook signing secrets in `webhook_secret_ciphertext`.
+  - `0003_performance_indexes.sql` — adds dock-conflict, trigram notes, and partial unbilled projects/trucking indexes.
+  - `0004_own_wms_sequences.sql` — sets `OWNED BY` on `wms_events_id_seq` and `billable_charges_id_seq` so `pg_get_serial_sequence()` and `reset_all_sequences()` include both tables.
+- **OpenAPI component schemas** (`apps/api/src/lib/openapi-schemas.ts`): maps `@whrep/contracts` Zod schemas into OpenAPI 3.1 components and declares schemas on auth and health routes.
+- **Observability**: slow-request warning logs (≥2s) in the API, DB pool counts in `GET /api/v1/health/ready`, and 60-second BullMQ queue metric logging in the worker.
+- **Read replica & pool configuration**: optional `DATABASE_READ_URL`, `DATABASE_POOL_MAX`, and `DATABASE_READ_POOL_MAX` in `createDb` (`packages/db/src/client.ts`), used by operations summary tiles and warehouse/customer read queries.
+- **Billable charges API & UI**: exposed `GET /api/v1/billable-charges` and wired WMS billable charges, dynamic current-month bounds, Reconcile Push UI, and stable idempotency keys into Staff Web Invoices.
+- **Staff Web UX & lookup helpers**: paginated server-typeahead `CustomerLookupSelect`, debounced inbound dock-conflict checks (`useDebouncedValue`), `runSyncOrQueueExport` export helper, and missing CRUD/action controls across Operations, Billing, and Admin views.
+- **Expanded tests**: `e2e/portal-inbounds-api.spec.ts` (verifying portal inbound list omits `charges`), `wms-classification-context-cache.test.ts`, strict parameter parser tests (`params.test.ts`), webhook key-rotation and Redis production URL tests, session revocation exclusion tests, and consumer-group backlog / `reclaimPending` tests.
+
+### Changed
+
+- **Export policy & sync row caps** (`apps/api/src/lib/export-async-policy.ts`, `apps/staff-web/src/lib/async-export.ts`): synchronous CSV exports enforce a 15,000-row cap and require async export jobs for ranges > 62 days or unbounded non-`today` list views; aligned async export filters (`view=today`, `customer_id`, `status`) and business-timezone day boundaries with synchronous exports.
+- **High-throughput WMS consumer & nightly backup** (`apps/worker`):
+  - Batched WMS event upserts (`75` rows/chunk) and `billable_charges` inserts inside a single batch transaction, with a 60s TTL cache and once-per-batch rule sorting (`wms-classification-context-cache.ts`).
+  - Paginated nightly Dropbox CSV backup reads in 2,000-row pages, exporting `Has POD` (Yes/No) with CSV formula neutralization instead of raw S3 keys.
+- **API & UI efficiency**: `GET /api/v1/wms-events` omits the JSONB `payload` column on list queries; FBA SKU sync uses batched deletes/inserts and parallel updates; Bill.com customer lookups cache for 10 minutes; portal login reuses `refresh()` return value to avoid duplicate `/auth/me` calls; `buildPortalInboundWhere` centralizes portal inbound filters.
+- **Legacy importer reporting**: included `LEGACY_IMPORT_PENDING_SCOPES` in `runLegacyImport` verification output.
+- **Infrastructure**: preserved `X-Forwarded-Proto` and keepalive headers in `infra/nginx.conf`, set portal `client_max_body_size 30m`, bound local `infra/docker-compose.yml` ports to loopback (`127.0.0.1`), and copied all workspace `package.json` manifests in `infra/Dockerfile.api` and `infra/Dockerfile.worker`.
+
+### Fixed
+
+- **WMS event stream reliability**: computed Redis Streams backlog from consumer-group `pending + lag` (`XINFO GROUPS`) instead of total `XLEN`; added `XAUTOCLAIM` pending-entry reclamation; dead-lettered matched events missing a resolved warehouse or Bill.com customer ID; protected `billed` events on reprocess upserts; re-enqueued reset events onto `eventStream` in `POST /api/v1/wms-events/reprocess` with warehouse scoping.
+- **API validation, concurrency & consistency**: added strict positive-int/date/time parameter parsers (`apps/api/src/lib/params.ts`); guarded `close`/`cancel`/`ship`/`complete`/`delivery` state transitions against concurrent races; serialized FBA receipt mutations with `FOR SHARE`; validated incoming FBA SKU IDs belong to the target removal; preserved `user_warehouses` when `warehouse_ids` is omitted on `PATCH /users/:id`; opened `/jobs/runs` and `/access/jobs` to export-only staff (scoped to own jobs); standardized `/wms-events` and invoice response fields to `snake_case`; implemented `sort_by`/`sort_dir` and `GET /prospects?q=...`.
+- **Orphan POD cleanup**: added a 60-minute `LastModified` grace window and error counter (`apps/worker/src/jobs/orphan-pod-cleanup.ts`).
+- **Frontend reliability**: preserved FBA SKU IDs during edits so receipts are not cascade-deleted, fixed `"All"` status filters on FBA/Outbounds, wrapped async UI action handlers in `try/catch`, and validated per-step fields in `ProspectFormPage`.
+
+### Security
+
+- **WMS webhook secret encryption & raw-body HMAC**: encrypted signing secrets at rest with AES-256-GCM via dedicated `WMS_WEBHOOK_ENCRYPTION_KEY` (with rotation fallback to `SESSION_SECRET`) and verified HMAC-SHA256 signatures against raw request bodies.
+- **Async export trust boundary**: worker reloads filters from `job_runs` and re-resolves warehouse scope from the requester's Postgres record (ignoring BullMQ payload filters); Extensiv exports intersect requested warehouse codes with assigned sites; exports default to deny when scope is restricted/unassigned.
+- **Auth & session hardening**: switched invite/reset emails to opaque single-use query tokens (`/accept-invite?t=…`, `/reset-password/complete?t=…`) and sunset legacy `uid/token` paths; enforced Google Workspace `hd` domain matching `GOOGLE_ALLOWED_DOMAIN`; added session auth snapshots and per-surface dev cookies (`whrep_sid_staff` / `whrep_sid_portal`); revoked other sessions on password change; restricted `POST /api-keys` to session-authenticated users; split manual backup trigger permission (`jobs.backup.trigger`); enforced `outbounds.ship` on create/edit and prevented reopening canceled outbounds.
+- **Production & rate-limit hardening**: replaced non-atomic Redis rate limiting with an atomic Lua script; gated production `/openapi.json` behind staff auth; added API `Content-Security-Policy`; enforced `TRUST_PROXY`, non-default S3 credentials, Mailgun credentials when `EMAIL_PROVIDER=mailgun`, and TLS (`rediss://`) or auth on production `REDIS_URL`.
+
 ## [1.1.0] — 2026-12-24
 
 ### Added
@@ -99,5 +138,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 - Dedicated portal seed user for customer-login e2e (optional).
 - Open product decisions in specification §13 (invoice notes, warehouse backfill policy, etc.).
 
-[1.1.0]: https://github.com/adobhal/serenity/compare/fd0a101...HEAD
+[1.2.0]: https://github.com/adobhal/serenity/compare/d13814a...HEAD
+[1.1.0]: https://github.com/adobhal/serenity/compare/fd0a101...d13814a
 [1.0.0]: https://github.com/adobhal/serenity/releases/tag/v1.0.0

@@ -16,6 +16,7 @@ import {
 import type { AppContext } from '../../context.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
+import { parsePositiveIntId } from '../../lib/params.js';
 import { generateSecureToken, hashPassword } from '../../lib/password.js';
 import { requireStaffPermissions } from '../../middleware/auth.js';
 import { issuePasswordToken } from '../auth.js';
@@ -119,7 +120,7 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.get('/users/:id', { preHandler: requireStaffPermissions('users.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
     const [u] = await ctx.db
       .select({
         id: users.id,
@@ -237,7 +238,7 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.patch('/users/:id', { preHandler: requireStaffPermissions('users.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
     const body = updateUserSchema.parse(request.body);
 
     const [existing] = await ctx.db.select().from(users).where(eq(users.id, id)).limit(1);
@@ -280,8 +281,19 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
     }
 
     const nextScope = body.warehouse_scope ?? existing.warehouseScope;
-    if (existing.userType === 'staff' && nextScope === 'restricted' && body.warehouse_ids && body.warehouse_ids.length === 0) {
-      throw Errors.badRequest('Restricted warehouse scope requires at least one assigned warehouse.');
+    if (existing.userType === 'staff' && nextScope === 'restricted') {
+      if (body.warehouse_ids !== undefined && body.warehouse_ids.length === 0) {
+        throw Errors.badRequest('Restricted warehouse scope requires at least one assigned warehouse.');
+      }
+      if (body.warehouse_ids === undefined) {
+        const existingWh = await ctx.db
+          .select({ c: count() })
+          .from(userWarehouses)
+          .where(eq(userWarehouses.userId, id));
+        if ((existingWh[0]?.c ?? 0) === 0) {
+          throw Errors.badRequest('Restricted warehouse scope requires at least one assigned warehouse.');
+        }
+      }
     }
 
     const updated = await ctx.db.transaction(async (tx) => {
@@ -299,9 +311,13 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
         .where(eq(users.id, id))
         .returning();
 
-      if (existing.userType === 'staff' && (body.warehouse_scope !== undefined || body.warehouse_ids !== undefined)) {
-        await tx.delete(userWarehouses).where(eq(userWarehouses.userId, id));
-        if (nextScope === 'restricted' && body.warehouse_ids) {
+      if (existing.userType === 'staff') {
+        if (nextScope === 'all') {
+          if (body.warehouse_scope !== undefined || body.warehouse_ids !== undefined) {
+            await tx.delete(userWarehouses).where(eq(userWarehouses.userId, id));
+          }
+        } else if (body.warehouse_ids !== undefined) {
+          await tx.delete(userWarehouses).where(eq(userWarehouses.userId, id));
           for (const whId of body.warehouse_ids) {
             await tx.insert(userWarehouses).values({ userId: id, warehouseId: whId });
           }
@@ -346,7 +362,7 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.post('/users/:id/invite', { preHandler: requireStaffPermissions('users.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
     const [u] = await ctx.db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!u || !u.isActive) throw Errors.notFound('Active user not found.');
     await issuePasswordToken(ctx, u, 'invite');
@@ -363,7 +379,7 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.post('/users/:id/reset-password', { preHandler: requireStaffPermissions('users.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
     const [u] = await ctx.db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!u || !u.isActive) throw Errors.notFound('Active user not found.');
     await issuePasswordToken(ctx, u, 'reset');
@@ -380,7 +396,7 @@ export async function registerAdminUserRoutes(app: FastifyInstance, ctx: AppCont
   });
 
   app.post('/users/:id/revoke-sessions', { preHandler: requireStaffPermissions('users.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'user ID');
     await ctx.sessionStore.revokeAllForUser(id);
     await writeAuditLog(ctx.db, {
       actorUserId: request.auth!.userId,

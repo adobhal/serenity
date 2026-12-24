@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   createProjectSchema,
   markBilledSchema,
@@ -11,6 +11,11 @@ import type { AppContext } from '../../context.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import { parseSentToBillQuery } from '../../lib/billing-list-filters.js';
 import { Errors } from '../../lib/errors.js';
+import {
+  parseOptionalDateQuery,
+  parseOptionalPositiveIntQuery,
+  parsePositiveIntId,
+} from '../../lib/params.js';
 import { getCurrentMonthRange } from '../../lib/time.js';
 import {
   assertWarehouseReadable,
@@ -34,15 +39,18 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
     const offset = (query.page - 1) * query.page_size;
     const allowedWh = getAllowedWarehouseIds(request.auth!);
 
-    const defaultRange = getCurrentMonthRange(ctx.config.APP_TIMEZONE);
-    const dateFrom = raw.all_dates === 'true' ? undefined : raw.date_from ?? defaultRange.from;
-    const dateTo = raw.all_dates === 'true' ? undefined : raw.date_to ?? defaultRange.to;
+    const tz = ctx.config.APP_TIMEZONE;
+    const defaultRange = getCurrentMonthRange(tz);
+    const dateFrom =
+      raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_from, 'date_from') ?? defaultRange.from;
+    const dateTo =
+      raw.all_dates === 'true' ? undefined : parseOptionalDateQuery(raw.date_to, 'date_to') ?? defaultRange.to;
 
     const conditions = [];
-    if (dateFrom) conditions.push(sql`${projects.createdAt}::date >= ${dateFrom}::date`);
-    if (dateTo) conditions.push(sql`${projects.createdAt}::date <= ${dateTo}::date`);
-    if (raw.warehouse_id) {
-      const whId = Number(raw.warehouse_id);
+    if (dateFrom) conditions.push(sql`(${projects.createdAt} AT TIME ZONE ${tz})::date >= ${dateFrom}::date`);
+    if (dateTo) conditions.push(sql`(${projects.createdAt} AT TIME ZONE ${tz})::date <= ${dateTo}::date`);
+    const whId = parseOptionalPositiveIntQuery(raw.warehouse_id, 'warehouse_id');
+    if (whId !== undefined) {
       if (allowedWh !== null && !allowedWh.includes(whId)) conditions.push(sql`FALSE`);
       else conditions.push(eq(projects.warehouseId, whId));
     } else if (allowedWh !== null) {
@@ -50,7 +58,7 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
     }
     if (raw.bill_customer_id) conditions.push(eq(projects.billCustomerId, raw.bill_customer_id));
     if (raw.unbilled_only === 'true') {
-      const includeInvoiceId = raw.include_invoice_id ? Number(raw.include_invoice_id) : null;
+      const includeInvoiceId = parseOptionalPositiveIntQuery(raw.include_invoice_id, 'include_invoice_id') ?? null;
       const unbilledClause = and(
         isNull(projects.invoiceId),
         eq(projects.billedManually, false),
@@ -110,7 +118,17 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
       .innerJoin(users, eq(projects.leadUserId, users.id))
       .innerJoin(warehouses, eq(projects.warehouseId, warehouses.id))
       .where(whereClause)
-      .orderBy(desc(projects.createdAt), desc(projects.id))
+      .orderBy(
+        ...(query.sort_by === 'total'
+          ? [query.sort_dir === 'asc' ? asc(projects.total) : desc(projects.total), desc(projects.id)]
+          : query.sort_by === 'due_date'
+            ? [query.sort_dir === 'asc' ? asc(projects.dueDate) : desc(projects.dueDate), desc(projects.id)]
+            : query.sort_by === 'customer'
+              ? [query.sort_dir === 'asc' ? asc(projects.billCustomerName) : desc(projects.billCustomerName), desc(projects.id)]
+              : query.sort_by === 'created_at' && query.sort_dir === 'asc'
+                ? [asc(projects.createdAt), asc(projects.id)]
+                : [desc(projects.createdAt), desc(projects.id)]),
+      )
       .limit(query.page_size)
       .offset(offset);
 
@@ -127,7 +145,7 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.get('/projects/:id', { preHandler: requireStaffPermissions('projects.view') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'project ID');
     const [p] = await ctx.db
       .select({
         id: projects.id,
@@ -183,6 +201,13 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
   app.post('/projects', { preHandler: requireStaffPermissions('projects.manage') }, async (request, reply) => {
     const body = createProjectSchema.parse(request.body);
     const warehouseId = resolveWarehouseForWrite(request.auth!, body.warehouse_id, true)!;
+    const [wh] = await ctx.db
+      .select({ id: warehouses.id })
+      .from(warehouses)
+      .where(and(eq(warehouses.id, warehouseId), eq(warehouses.status, 'active')))
+      .limit(1);
+    if (!wh) throw Errors.badRequest('Selected warehouse does not exist or is inactive.');
+
     let leadUserId = request.auth!.userId;
     if (body.lead_user_id && body.lead_user_id !== request.auth!.userId) {
       if (!request.auth!.permissions.has('projects.lead.assign')) {
@@ -191,6 +216,12 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
       leadUserId = body.lead_user_id;
     }
     if (!leadUserId) throw Errors.badRequest('Project lead user is required.');
+    const [leadUser] = await ctx.db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, leadUserId), eq(users.userType, 'staff'), eq(users.isActive, true)))
+      .limit(1);
+    if (!leadUser) throw Errors.badRequest('Selected project lead must be an active staff user.');
 
     const total = body.items
       .reduce((acc, item) => acc + item.quantity * item.unit_price, 0)
@@ -229,7 +260,7 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.patch('/projects/:id', { preHandler: requireStaffPermissions('projects.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'project ID');
     const body = updateProjectSchema.parse(request.body);
 
     const [existing] = await ctx.db.select().from(projects).where(eq(projects.id, id)).limit(1);
@@ -241,16 +272,47 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
       throw Errors.conflict('This project is billing-locked. billing.lock.override is required.');
     }
 
+    if (existing.invoiceId !== null) {
+      if (
+        (body.bill_customer_id !== undefined && body.bill_customer_id !== existing.billCustomerId) ||
+        (body.warehouse_id !== undefined && body.warehouse_id !== existing.warehouseId)
+      ) {
+        throw Errors.conflict(
+          'Unlink this project from its invoice before changing customer or warehouse.',
+        );
+      }
+      if (body.unmark_billed) {
+        throw Errors.conflict(
+          'Unlink this project from its invoice before unmarking it as billed.',
+        );
+      }
+    }
+
     if (body.lead_user_id && body.lead_user_id !== existing.leadUserId) {
       if (!request.auth!.permissions.has('projects.lead.assign')) {
         throw Errors.forbidden('Reassigning project lead requires projects.lead.assign.');
       }
+      const [leadUser] = await ctx.db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.id, body.lead_user_id), eq(users.userType, 'staff'), eq(users.isActive, true)))
+        .limit(1);
+      if (!leadUser) throw Errors.badRequest('Selected project lead must be an active staff user.');
     }
 
     const nextWh =
       body.warehouse_id !== undefined
         ? resolveWarehouseForWrite(request.auth!, body.warehouse_id, true)!
         : existing.warehouseId;
+
+    if (nextWh !== existing.warehouseId) {
+      const [wh] = await ctx.db
+        .select({ id: warehouses.id })
+        .from(warehouses)
+        .where(and(eq(warehouses.id, nextWh), eq(warehouses.status, 'active')))
+        .limit(1);
+      if (!wh) throw Errors.badRequest('Selected warehouse does not exist or is inactive.');
+    }
 
     const updated = await ctx.db.transaction(async (tx) => {
       let nextTotal = existing.total;
@@ -317,7 +379,7 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.post('/projects/:id/mark-billed', { preHandler: requireStaffPermissions('projects.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'project ID');
     const body = markBilledSchema.parse(request.body);
     const [existing] = await ctx.db.select().from(projects).where(eq(projects.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Project not found.');
@@ -355,7 +417,7 @@ export async function registerProjectRoutes(app: FastifyInstance, ctx: AppContex
   });
 
   app.delete('/projects/:id', { preHandler: requireStaffPermissions('projects.manage') }, async (request) => {
-    const id = Number((request.params as { id: string }).id);
+    const id = parsePositiveIntId((request.params as { id: string }).id, 'project ID');
     const [existing] = await ctx.db.select().from(projects).where(eq(projects.id, id)).limit(1);
     if (!existing) throw Errors.notFound('Project not found.');
     assertWarehouseReadable(request.auth!, existing.warehouseId);

@@ -32,6 +32,7 @@ interface MockUserRecord {
   warehouseScope: 'all' | 'restricted';
   customerId: number | null;
   isActive: boolean;
+  updatedAt: Date;
 }
 
 const mockUsers: MockUserRecord[] = [
@@ -45,6 +46,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 2,
@@ -56,6 +58,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'restricted',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 3,
@@ -67,6 +70,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 4,
@@ -78,6 +82,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: null,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
   {
     id: 5,
@@ -89,6 +94,7 @@ const mockUsers: MockUserRecord[] = [
     warehouseScope: 'all',
     customerId: 100,
     isActive: true,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
   },
 ];
 
@@ -187,6 +193,7 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
     const ctx: AppContext = {
       config,
       db: mockDb.db as unknown as AppContext['db'],
+      readDb: mockDb.db as unknown as AppContext['readDb'],
       pool: { query: async () => ({ rows: [{ ok: 1 }] }) } as unknown as AppContext['pool'],
       redis: null,
       sessionStore,
@@ -231,6 +238,7 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('Warehouse Republic Operations Platform API');
     expect(Object.keys(doc.paths).length).toBeGreaterThan(20);
+    expect(Object.keys(doc.components?.schemas ?? {}).length).toBeGreaterThan(5);
   });
 
   it('returns 401 when unauthenticated on protected routes', async () => {

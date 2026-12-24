@@ -70,14 +70,14 @@ Typical flow: CI builds images → push to registry → deploy API + worker + we
 
 ## Required environment variables
 
-Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=production`, `apps/api/src/config.ts` refuses to start if `SESSION_SECRET`, `CSRF_SECRET` (missing or prefixed with `dev-only`), `DATABASE_URL`, or `REDIS_URL` are missing, and `apps/worker/src/config.ts` refuses to start if `DATABASE_URL`, `REDIS_URL`, or non-default `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (`minioadmin`) are missing. Production-critical keys:
+Use [`.env.example`](../.env.example) as the master list. When `NODE_ENV=production`, `apps/api/src/config.ts` refuses to start if `SESSION_SECRET` (missing or prefixed with `dev-only`), `DATABASE_URL`, `REDIS_URL`, or default MinIO-style `S3_*` credentials are set, and `apps/worker/src/config.ts` refuses to start if `DATABASE_URL`, `REDIS_URL`, or non-default `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (`minioadmin`) are missing. Production-critical keys:
 
 | Variable | Notes |
 | --- | --- |
 | `NODE_ENV` | `staging` or `production` (strict secret check runs on `production`) |
-| `SESSION_SECRET` | ≥ 32 chars (schema min 16), unique per environment, no `dev-only` prefix |
-| `CSRF_SECRET` | ≥ 32 chars (schema min 16), unique per environment, no `dev-only` prefix |
+| `SESSION_SECRET` | ≥ 32 chars (schema min 16), unique per environment, no `dev-only` prefix; also keys encryption for WMS webhook signing secrets at rest |
 | `COOKIE_SECURE` | `true` when served over HTTPS (switches cookie name to `__Host-whrep_sid`) |
+| `TRUST_PROXY` | Number of reverse-proxy hops for `X-Forwarded-For` (typically `1` behind nginx) |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Required for sessions, rate limits, BullMQ, and Redis Streams |
 | `STAFF_APP_URL` / `PORTAL_APP_URL` | Canonical browser origins (invite/reset links) |

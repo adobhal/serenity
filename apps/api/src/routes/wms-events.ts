@@ -19,6 +19,7 @@ import {
 } from '@whrep/db';
 import type { AppContext } from '../context.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { decryptSecretAtRest, encryptSecretAtRest } from '../lib/field-encryption.js';
 import { Errors } from '../lib/errors.js';
 import { timingSafeEqualStr } from '../lib/password.js';
 import { requireStaffPermissions } from '../middleware/auth.js';
@@ -59,9 +60,9 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
         throw Errors.unauthorized('Webhook timestamp outside allowed 5-minute replay window.');
       }
-      // Column stores the raw signing secret (server-side only; never returned in list APIs).
+      const signingSecret = decryptSecretAtRest(conn.webhookSecretHash, ctx.config.SESSION_SECRET);
       const expected = crypto
-        .createHmac('sha256', conn.webhookSecretHash)
+        .createHmac('sha256', signingSecret)
         .update(`${tsHeader}.${JSON.stringify(request.body ?? {})}`)
         .digest('hex');
       if (!timingSafeEqualStr(sigHeader, expected)) {
@@ -120,7 +121,9 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
         .values({
           name: body.name,
           providerType: body.provider_type,
-          webhookSecretHash: body.webhook_secret?.trim() || null,
+          webhookSecretHash: body.webhook_secret?.trim()
+            ? encryptSecretAtRest(body.webhook_secret.trim(), ctx.config.SESSION_SECRET)
+            : null,
           status: body.status,
           config: body.config,
         })
@@ -153,7 +156,10 @@ export async function registerWmsEventRoutes(app: FastifyInstance, ctx: AppConte
       if (body.status !== undefined) patch.status = body.status;
       if (body.config !== undefined) patch.config = body.config;
       if (body.webhook_secret !== undefined) {
-        patch.webhookSecretHash = body.webhook_secret.trim();
+        const trimmed = body.webhook_secret.trim();
+        patch.webhookSecretHash = trimmed
+          ? encryptSecretAtRest(trimmed, ctx.config.SESSION_SECRET)
+          : null;
       }
 
       const [updated] = await ctx.db

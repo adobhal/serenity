@@ -10,6 +10,7 @@ import {
 import type { Database } from '@whrep/db';
 import { appointments, customers, jobRuns, outbounds } from '@whrep/db';
 import { loadWorkerConfig, type WorkerConfig } from '../config.js';
+import { loadTrustedExportFilters } from './export-job-trusted-filters.js';
 import { resolveExportWarehouseIds } from './export-warehouse-scope.js';
 
 function s3FromConfig(config: WorkerConfig): S3Client {
@@ -100,11 +101,11 @@ function outboundWhere(filters: Record<string, unknown>) {
 export async function runAsyncExportInbounds(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
   config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'inbounds');
 
   const rows = await db
     .select({
@@ -185,11 +186,11 @@ export async function runAsyncExportInbounds(
 export async function runAsyncExportOutbounds(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
   config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'outbounds');
 
   const rows = await db
     .select({
@@ -272,11 +273,11 @@ async function extensivBearerToken(config: WorkerConfig): Promise<string> {
 export async function runAsyncExportExtensiv(
   db: Database,
   jobRunId: number,
-  filters: Record<string, unknown>,
   filename: string,
   config: WorkerConfig = loadWorkerConfig(),
 ): Promise<void> {
   await db.update(jobRuns).set({ status: 'running' }).where(eq(jobRuns.id, jobRunId));
+  const filters = await loadTrustedExportFilters(db, jobRunId, 'extensiv');
 
   const token = await extensivBearerToken(config);
   const tz = config.APP_TIMEZONE;

@@ -10,7 +10,8 @@ const envSchema = z.object({
   PORTAL_APP_URL: z.string().default('http://localhost:5174'),
 
   SESSION_SECRET: z.string().min(16).default('dev-only-session-secret-min-32-chars'),
-  CSRF_SECRET: z.string().min(16).default('dev-only-csrf-secret-min-32-chars'),
+  /** Fastify trustProxy hop count; use 1 behind a single reverse proxy in production. */
+  TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   COOKIE_SECURE: z
     .string()
     .optional()
@@ -65,9 +66,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (parsed.NODE_ENV === 'production') {
     const missing: string[] = [];
     if (!env.SESSION_SECRET || env.SESSION_SECRET.startsWith('dev-only')) missing.push('SESSION_SECRET');
-    if (!env.CSRF_SECRET || env.CSRF_SECRET.startsWith('dev-only')) missing.push('CSRF_SECRET');
     if (!env.DATABASE_URL) missing.push('DATABASE_URL');
     if (!env.REDIS_URL) missing.push('REDIS_URL');
+    if (!env.S3_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID === 'minioadmin') {
+      missing.push('S3_ACCESS_KEY_ID');
+    }
+    if (!env.S3_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY === 'minioadmin') {
+      missing.push('S3_SECRET_ACCESS_KEY');
+    }
     if (missing.length > 0) {
       throw new Error(`Missing required production secrets: ${missing.join(', ')}`);
     }

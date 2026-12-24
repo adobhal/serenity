@@ -33,7 +33,8 @@ export function formatNightlyCsvRow(values: readonly unknown[]): string {
   return (
     values
       .map((v) => {
-        const str = v === null || v === undefined || String(v).trim() === '' ? 'N/A' : String(v);
+        const str =
+          v === null || v === undefined || String(v).trim() === '' ? 'N/A' : neutralizeCsvCell(v);
         return `"${str.replace(/"/g, '""')}"`;
       })
       .join(';') + '\r\n'

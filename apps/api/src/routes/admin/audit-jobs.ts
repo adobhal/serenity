@@ -13,6 +13,7 @@ import {
   safeExportFilename,
   sanitizeJobRunForAuth,
   scopeExportFiltersForAuth,
+  scopeExtensivExportFiltersForAuth,
 } from '../../lib/export-scope.js';
 import { getScheduledQueue } from '../../lib/scheduled-queue.js';
 import { requireStaffPermissions, verifyCsrfIfSession } from '../../middleware/auth.js';
@@ -222,7 +223,7 @@ export async function registerAdminAuditAndJobRoutes(app: FastifyInstance, ctx: 
 
     const filters =
       kind === 'extensiv'
-        ? rawFilters
+        ? await scopeExtensivExportFiltersForAuth(ctx.db, request.auth, rawFilters)
         : scopeExportFiltersForAuth(request.auth, rawFilters);
 
     const result = await enqueueAsyncExportJob(ctx.db, ctx.redis, {

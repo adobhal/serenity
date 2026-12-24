@@ -159,7 +159,7 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
     'Pallets',
     'Status',
     'Notes',
-    'Delivery',
+    'Has POD',
   ]);
   const outboundsCsv =
     outboundHeader +
@@ -175,7 +175,7 @@ export async function generateNightlyBackupCsvs(db: Database): Promise<{
           r.pallets,
           r.status,
           r.notes,
-          r.deliveryStorageKey,
+          r.deliveryStorageKey ? 'Yes' : 'No',
         ]),
       )
       .join('');

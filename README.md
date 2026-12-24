@@ -178,7 +178,6 @@ Enforces **≥ 90%** lines/statements on a deliberate subset: contracts, api-cli
 ```bash
 RUN_DB_SMOKE=1 DATABASE_URL=postgres://whrep:whrep@localhost:5432/whrep \
   SESSION_SECRET=dev-only-change-in-production-min-32-chars \
-  CSRF_SECRET=dev-only-csrf-secret-change-in-production \
   pnpm --filter @whrep/api test src/routes/smoke.integration.test.ts
 ```
 
@@ -222,7 +221,7 @@ pnpm test:coverage  # recommended before merging shared-logic changes
 
 - Build production images from `infra/Dockerfile.api`, `infra/Dockerfile.worker`, and `infra/Dockerfile.web`.
 - Terminate TLS and route `admin.*` / `portal.*` to static assets while proxying `/api` to the API service (`infra/nginx.conf` is the reference).
-- Set strong `SESSION_SECRET`, `CSRF_SECRET`, and `COOKIE_SECURE=true` in production.
+- Set strong `SESSION_SECRET` and `COOKIE_SECURE=true` in production. CSRF defense uses per-session tokens in Redis.
 - Run at least one **worker** replica for queued exports and scheduled jobs.
 
 ---

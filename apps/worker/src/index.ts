@@ -79,37 +79,34 @@ async function main() {
         const result = await runOrphanPodCleanupJob(db, config);
         logger.info(result, 'Orphan POD cleanup finished');
       } else if (job.name === 'async_export_inbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportInbounds(db, jobRunId, filters, filename, config);
+          await runAsyncExportInbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_outbounds') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportOutbounds(db, jobRunId, filters, filename, config);
+          await runAsyncExportOutbounds(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;
         }
       } else if (job.name === 'async_export_extensiv') {
-        const { jobRunId, filters, filename } = job.data as {
+        const { jobRunId, filename } = job.data as {
           jobRunId: number;
-          filters: Record<string, unknown>;
           filename: string;
         };
         try {
-          await runAsyncExportExtensiv(db, jobRunId, filters, filename, config);
+          await runAsyncExportExtensiv(db, jobRunId, filename, config);
         } catch (err) {
           await markExportFailed(db, jobRunId, err);
           throw err;

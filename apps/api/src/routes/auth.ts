@@ -7,6 +7,7 @@ import {
   googleLoginSchema,
   loginRequestSchema,
   resetPasswordSchema,
+  tokenPasswordConsumeSchema,
 } from '@whrep/contracts';
 import { customers, passwordTokens, users } from '@whrep/db';
 import type { AppContext } from '../context.js';
@@ -43,10 +44,11 @@ export async function issuePasswordToken(
 
   const baseUrl =
     user.userType === 'customer' ? ctx.config.PORTAL_APP_URL : ctx.config.STAFF_APP_URL;
+  const tokenQuery = encodeURIComponent(rawToken);
   const path =
     purpose === 'invite'
-      ? `/accept-invite/${user.id}/${rawToken}`
-      : `/reset-password/${user.id}/${rawToken}`;
+      ? `/accept-invite?t=${tokenQuery}`
+      : `/reset-password/complete?t=${tokenQuery}`;
   const link = `${baseUrl}${path}`;
 
   await ctx.emailSender.send({
@@ -299,38 +301,67 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AppContext):
     const rl = await ctx.rateLimiter.consume(`token-set:${request.ip}`, 10, 15 * 60);
     if (!rl.allowed) throw Errors.tooManyRequests();
 
-    const body = resetPasswordSchema.parse(request.body);
-    const tokenHash = sha256Hex(body.token);
+    const tokenOnly = tokenPasswordConsumeSchema.safeParse(request.body);
+    let token: string;
+    let password: string;
+    let userId: number;
 
-    const [tok] = await ctx.db
-      .select()
-      .from(passwordTokens)
-      .where(
-        and(
-          eq(passwordTokens.userId, body.uid),
-          eq(passwordTokens.tokenHash, tokenHash),
-          eq(passwordTokens.purpose, expectedPurpose),
-          isNull(passwordTokens.usedAt),
-          gt(passwordTokens.expiresAt, new Date()),
-        ),
-      )
-      .limit(1);
-
-    if (!tok) {
-      throw Errors.badRequest('This link is invalid or has expired.');
+    if (tokenOnly.success) {
+      token = tokenOnly.data.token;
+      password = tokenOnly.data.password;
+      const tokenHash = sha256Hex(token);
+      const [tok] = await ctx.db
+        .select()
+        .from(passwordTokens)
+        .where(
+          and(
+            eq(passwordTokens.tokenHash, tokenHash),
+            eq(passwordTokens.purpose, expectedPurpose),
+            isNull(passwordTokens.usedAt),
+            gt(passwordTokens.expiresAt, new Date()),
+          ),
+        )
+        .limit(1);
+      if (!tok) {
+        throw Errors.badRequest('This link is invalid or has expired.');
+      }
+      userId = tok.userId;
+    } else {
+      const body = resetPasswordSchema.parse(request.body);
+      token = body.token;
+      password = body.password;
+      userId = body.uid;
+      const tokenHash = sha256Hex(token);
+      const [tok] = await ctx.db
+        .select()
+        .from(passwordTokens)
+        .where(
+          and(
+            eq(passwordTokens.userId, userId),
+            eq(passwordTokens.tokenHash, tokenHash),
+            eq(passwordTokens.purpose, expectedPurpose),
+            isNull(passwordTokens.usedAt),
+            gt(passwordTokens.expiresAt, new Date()),
+          ),
+        )
+        .limit(1);
+      if (!tok) {
+        throw Errors.badRequest('This link is invalid or has expired.');
+      }
     }
 
-    const [user] = await ctx.db.select().from(users).where(eq(users.id, body.uid)).limit(1);
+    const [user] = await ctx.db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user || !user.isActive) {
       throw Errors.badRequest('Account is inactive or unavailable.');
     }
 
-    const newHash = await hashPassword(body.password);
+    const newHash = await hashPassword(password);
+    const tokenHash = sha256Hex(token);
     await ctx.db.transaction(async (tx) => {
       await tx
         .update(passwordTokens)
         .set({ usedAt: new Date() })
-        .where(eq(passwordTokens.id, tok.id));
+        .where(eq(passwordTokens.tokenHash, tokenHash));
       await tx
         .update(users)
         .set({ passwordHash: newHash, updatedAt: new Date() })

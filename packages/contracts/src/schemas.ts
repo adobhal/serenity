@@ -76,6 +76,12 @@ export const resetPasswordSchema = z.object({
   password: passwordPolicySchema,
 });
 
+/** Opaque invite/reset link redemption (token lookup without user id in the URL). */
+export const tokenPasswordConsumeSchema = z.object({
+  token: z.string().min(16),
+  password: passwordPolicySchema,
+});
+
 export const changePasswordSchema = z.object({
   current_password: z.string().min(1),
   new_password: passwordPolicySchema,

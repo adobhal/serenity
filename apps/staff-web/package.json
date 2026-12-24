@@ -16,7 +16,7 @@
     "@whrep/api-client": "workspace:*",
     "@whrep/contracts": "workspace:*",
     "@whrep/ui": "workspace:*",
-    "antd": "^5.24.4",
+    "antd": "^6.7.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.4.0"

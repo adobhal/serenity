@@ -6,6 +6,7 @@ import {
 } from '@whrep/contracts';
 import type { AppContext } from '../../context.js';
 import { Errors } from '../../lib/errors.js';
+import { scopeExtensivExportFiltersForAuth } from '../../lib/export-scope.js';
 import { requireStaffPermissions } from '../../middleware/auth.js';
 
 export async function registerBillingIntegrationRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -66,7 +67,13 @@ export async function registerBillingIntegrationRoutes(app: FastifyInstance, ctx
         60,
       );
       if (!rl.allowed) throw Errors.tooManyRequests();
-      const filters = extensivExportFilterSchema.parse(request.body ?? {});
+      const parsed = extensivExportFilterSchema.parse(request.body ?? {});
+      const scoped = await scopeExtensivExportFiltersForAuth(
+        ctx.db,
+        request.auth!,
+        parsed as Record<string, unknown>,
+      );
+      const filters = extensivExportFilterSchema.parse(scoped);
       const csv = await ctx.extensivClient.exportChargesCsv(filters);
       return reply
         .header('Content-Type', 'text/csv; charset=utf-8')
@@ -87,24 +94,35 @@ export async function registerBillingIntegrationRoutes(app: FastifyInstance, ctx
       );
       if (!rl.allowed) throw Errors.tooManyRequests();
       const raw = request.query as Record<string, string | string[] | undefined>;
-      const toArr = (v: string | string[] | undefined) =>
-        v === undefined ? undefined : Array.isArray(v) ? v : v.split(',').filter(Boolean);
-      const filters = extensivExportFilterSchema.parse({
+      const toArr = (v: string | string[] | undefined) => {
+        if (v === undefined) return undefined;
+        const arr = (Array.isArray(v) ? v : v.split(',')).map((s) => s.trim()).filter(Boolean);
+        return arr.length > 0 ? arr : undefined;
+      };
+      const toStr = (v: string | string[] | undefined) =>
+        typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
+      const parsed = extensivExportFilterSchema.parse({
         warehouses: toArr(raw.warehouses),
-        transaction_type: typeof raw.transaction_type === 'string' ? raw.transaction_type : undefined,
+        transaction_type: toStr(raw.transaction_type),
         statuses: toArr(raw.statuses),
-        category: typeof raw.category === 'string' ? raw.category : undefined,
+        category: toStr(raw.category),
         charge_ids: toArr(raw.charge_ids),
-        created_from: typeof raw.created_from === 'string' ? raw.created_from : undefined,
-        created_to: typeof raw.created_to === 'string' ? raw.created_to : undefined,
-        confirmed_from: typeof raw.confirmed_from === 'string' ? raw.confirmed_from : undefined,
-        confirmed_to: typeof raw.confirmed_to === 'string' ? raw.confirmed_to : undefined,
-        invoice_number: typeof raw.invoice_number === 'string' ? raw.invoice_number : undefined,
-        event_id: typeof raw.event_id === 'string' ? raw.event_id : undefined,
-        transaction_id: typeof raw.transaction_id === 'string' ? raw.transaction_id : undefined,
-        customer_name: typeof raw.customer_name === 'string' ? raw.customer_name : undefined,
-        customer_id: typeof raw.customer_id === 'string' ? raw.customer_id : undefined,
+        created_from: toStr(raw.created_from),
+        created_to: toStr(raw.created_to),
+        confirmed_from: toStr(raw.confirmed_from),
+        confirmed_to: toStr(raw.confirmed_to),
+        invoice_number: toStr(raw.invoice_number),
+        event_id: toStr(raw.event_id),
+        transaction_id: toStr(raw.transaction_id),
+        customer_name: toStr(raw.customer_name),
+        customer_id: toStr(raw.customer_id),
       });
+      const scoped = await scopeExtensivExportFiltersForAuth(
+        ctx.db,
+        request.auth!,
+        parsed as Record<string, unknown>,
+      );
+      const filters = extensivExportFilterSchema.parse(scoped);
       const csv = await ctx.extensivClient.exportChargesCsv(filters);
       return reply
         .header('Content-Type', 'text/csv; charset=utf-8')

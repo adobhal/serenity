@@ -32,7 +32,14 @@ describe('resolveExportWarehouseIds', () => {
     expect(resolveExportWarehouseIds({ warehouse_id: 12 })).toEqual({ mode: 'single', ids: [12] });
   });
 
-  it('defaults to all warehouses', () => {
-    expect(resolveExportWarehouseIds({})).toEqual({ mode: 'all', ids: [] });
+  it('defaults to none without trusted unrestricted flag', () => {
+    expect(resolveExportWarehouseIds({})).toEqual({ mode: 'none', ids: [] });
+  });
+
+  it('allows all warehouses only with export_unrestricted', () => {
+    expect(resolveExportWarehouseIds({ export_unrestricted: true })).toEqual({
+      mode: 'all',
+      ids: [],
+    });
   });
 });

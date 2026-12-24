@@ -79,12 +79,12 @@ export async function registerCustomerRoutes(app: FastifyInstance, ctx: AppConte
       }
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-      const [{ total } = { total: 0 }] = await ctx.db
+      const [{ total } = { total: 0 }] = await ctx.readDb
         .select({ total: count() })
         .from(customers)
         .where(whereClause);
 
-      const rows = await ctx.db
+      const rows = await ctx.readDb
         .select()
         .from(customers)
         .where(whereClause)

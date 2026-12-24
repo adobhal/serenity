@@ -193,6 +193,7 @@ describe('Fastify HTTP API — Auth, CSRF, RBAC across 5 seed profiles, Portal I
     const ctx: AppContext = {
       config,
       db: mockDb.db as unknown as AppContext['db'],
+      readDb: mockDb.db as unknown as AppContext['readDb'],
       pool: { query: async () => ({ rows: [{ ok: 1 }] }) } as unknown as AppContext['pool'],
       redis: null,
       sessionStore,

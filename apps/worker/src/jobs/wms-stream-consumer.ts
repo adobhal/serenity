@@ -1,20 +1,12 @@
-import { eq } from 'drizzle-orm';
 import type { Database } from '@whrep/db';
-import {
-  billableCharges,
-  billingClassificationRules,
-  billingCodes,
-  customers,
-  warehouses,
-  wmsEvents,
-} from '@whrep/db';
+import { billableCharges, wmsEvents } from '@whrep/db';
 import {
   classifyWmsEvent,
-  sortClassificationRules,
   type ClassificationMatch,
   type EventStreamAdapter,
   type StreamEventMessage,
 } from '@whrep/events';
+import { loadWmsClassificationContext } from '../lib/wms-classification-context-cache.js';
 
 const EVENT_INSERT_CHUNK = 75;
 
@@ -32,49 +24,8 @@ export async function processWmsEventBatch(
     return { processed: 0, classified: 0, unclassified: 0, deadLetter: 0 };
   }
 
-  const [allWarehouses, allCustomers, activeRules, allCodes] = await Promise.all([
-    db.select().from(warehouses),
-    db.select().from(customers),
-    db
-      .select()
-      .from(billingClassificationRules)
-      .where(eq(billingClassificationRules.isActive, true)),
-    db.select().from(billingCodes),
-  ]);
-
-  const codeById = new Map(allCodes.map((c) => [c.id, c]));
-  const whByExternal = new Map<string, number>();
-  for (const w of allWarehouses) {
-    if (w.extensivWarehouseId) whByExternal.set(w.extensivWarehouseId, w.id);
-    if (w.code) whByExternal.set(w.code, w.id);
-    for (const val of Object.values(w.externalMappings ?? {})) {
-      if (val) whByExternal.set(val, w.id);
-    }
-  }
-  const custByExternal = new Map<string, { id: number; name: string; billCustomerId: string | null }>();
-  for (const c of allCustomers) {
-    if (c.threePlId) {
-      custByExternal.set(c.threePlId, { id: c.id, name: c.name, billCustomerId: c.billCustomerId });
-    }
-    for (const val of Object.values(c.externalMappings ?? {})) {
-      if (val) custByExternal.set(val, { id: c.id, name: c.name, billCustomerId: c.billCustomerId });
-    }
-  }
-
-  const ruleInputs = activeRules.map((r) => ({
-    id: r.id,
-    priority: r.priority,
-    wmsConnectionId: r.wmsConnectionId,
-    eventType: r.eventType,
-    warehouseId: r.warehouseId,
-    customerId: r.customerId,
-    matchConditions: r.matchConditions,
-    billingCategoryId: r.billingCategoryId,
-    billingCodeId: r.billingCodeId,
-    quantityField: r.quantityField,
-    rateOverride: r.rateOverride,
-  }));
-  const sortedRules = sortClassificationRules(ruleInputs);
+  const { codeById, whByExternal, custByExternal, sortedRules } =
+    await loadWmsClassificationContext(db);
 
   type InsertableEvent = typeof wmsEvents.$inferInsert;
   const planned: InsertableEvent[] = [];

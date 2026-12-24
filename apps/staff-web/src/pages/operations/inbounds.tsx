@@ -6,7 +6,8 @@ import { api, type ListResponse } from '@whrep/api-client';
 import { CONTAINER_SIZES, LOAD_TYPE_LABELS, LOADING_LABELS, type LoadType, type LoadingType } from '@whrep/contracts';
 import { StatusTag, formatCurrency, formatDateMMDDYYYY, formatDayOfWeek, formatTime12h, useAuth } from '@whrep/ui';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
-import { useCustomersLookup, useWarehousesLookup } from '../../hooks/useLookups.js';
+import { useWarehousesLookup } from '../../hooks/useLookups.js';
+import { CustomerLookupSelect } from '../../components/LookupSelect.js';
 import { runSyncOrQueueExport } from '../../lib/async-export.js';
 
 // ======================== INBOUNDS ========================
@@ -293,7 +294,6 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const navigate = useNavigate();
   const { me, hasPermission } = useAuth();
   const [form] = Form.useForm();
-  const { data: custData } = useCustomersLookup(true);
   const { data: whData } = useWarehousesLookup(true);
 
   const { data: existing, isLoading } = useQuery({
@@ -395,11 +395,7 @@ export function InboundFormPage({ mode }: { mode: 'create' | 'edit' }) {
           />
         ) : null}
         <Form.Item name="customer_id" label="Customer" rules={[{ required: true }]}>
-          <Select
-            showSearch
-            optionFilterProp="label"
-            options={(custData?.items ?? []).map((c) => ({ label: c.name, value: c.id }))}
-          />
+          <CustomerLookupSelect />
         </Form.Item>
         <Form.Item name="warehouse_id" label="Warehouse / Location">
           <Select

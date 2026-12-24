@@ -39,7 +39,7 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
 
     if (perms.has('inbounds.view')) {
       tilePromises.push(
-        ctx.db
+        ctx.readDb
           .select({ total: count() })
           .from(appointments)
           .where(and(eq(appointments.date, today), eq(appointments.status, 'Open'), whAppt))
@@ -54,7 +54,7 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
 
     if (perms.has('outbounds.view')) {
       tilePromises.push(
-        ctx.db
+        ctx.readDb
           .select({ pallets: sum(outbounds.pallets) })
           .from(outbounds)
           .where(and(eq(outbounds.status, 'Pending'), whOut))
@@ -69,7 +69,7 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
 
     if (perms.has('fba.view')) {
       tilePromises.push(
-        ctx.db
+        ctx.readDb
           .select({ total: count() })
           .from(fbaRemovals)
           .where(and(eq(fbaRemovals.status, 'Open'), whFba))
@@ -89,7 +89,7 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
         whProj,
       );
       tilePromises.push(
-        ctx.db
+        ctx.readDb
           .select({ total: count() })
           .from(projects)
           .where(unbilledProj)
@@ -109,7 +109,7 @@ export async function registerOperationsRoutes(app: FastifyInstance, ctx: AppCon
         whTruck,
       );
       tilePromises.push(
-        ctx.db
+        ctx.readDb
           .select({ total: count() })
           .from(trucking)
           .where(unbilledTruck)
